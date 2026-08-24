@@ -1,3 +1,5 @@
+# Sprint 1
+
 ## The scope of Sprint1
 The goal of sprint 1 - to be able to upload logs and to see device information and alarms.
 - Upload the log file
@@ -43,3 +45,11 @@ asked claude to use ETB logo in all pages - claude added etb logo to layout
 
 ## what was harder than the plain html
 to understand app structure, what tsx files mean
+
+# Sprint 2
+
+## /code-explain FileUploader.tsx
+explained each function and flow, explanation matched application business requirements provided to Claude before creating the code
+
+## /refactor-clean FileUploader.tsx
+Claude spotted small issue with multiple files upload and fixed it : "Mixed concerns in the loop — "what it takes to analyze one file" (read → parse → save) is tangled with "how we handle a batch with partial failures" (try/catch + collecting names). Pulling the single-file work into its own function separates those two responsibilities without adding any new abstraction layer (no classes, no new file)."
