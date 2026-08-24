@@ -5,6 +5,7 @@ import { getAnalyses, saveAnalysis } from "@/lib/db";
 import { parseNibeLog, type NibeLogAnalysis } from "@/lib/nibeLogParser";
 
 interface FileUploaderProps {
+  deviceId: number;
   onAnalyzed: () => void;
 }
 
@@ -14,9 +15,9 @@ function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-// Logs can only be analyzed for one heat pump at a time. If records already
-// exist, their serial number wins; otherwise the most common serial number
-// among the newly parsed files establishes it.
+// Each device tab can only hold logs from one heat pump. If this device
+// already has records, their serial number wins; otherwise the most common
+// serial number among the newly parsed files establishes it.
 function pickTargetSerial(
   existingSerials: (string | null)[],
   parsedSerials: (string | null)[],
@@ -41,7 +42,7 @@ function pickTargetSerial(
   return best;
 }
 
-export default function FileUploader({ onAnalyzed }: FileUploaderProps) {
+export default function FileUploader({ deviceId, onAnalyzed }: FileUploaderProps) {
   const [files, setFiles] = useState<File[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -90,7 +91,7 @@ export default function FileUploader({ onAnalyzed }: FileUploaderProps) {
       }
     }
 
-    const existing = await getAnalyses();
+    const existing = (await getAnalyses()).filter((r) => r.deviceId === deviceId);
     const targetSerial = pickTargetSerial(
       existing.map((r) => (r.result as NibeLogAnalysis).serialNumber),
       parsed.map(({ result }) => result.serialNumber),
@@ -103,6 +104,7 @@ export default function FileUploader({ onAnalyzed }: FileUploaderProps) {
         continue;
       }
       await saveAnalysis({
+        deviceId,
         fileName: file.name,
         uploadedAt: new Date().toISOString(),
         result,
@@ -119,11 +121,11 @@ export default function FileUploader({ onAnalyzed }: FileUploaderProps) {
     }
     if (excluded.length > 0) {
       setExcludedNotice(
-        `Logs can only be analyzed from one heat pump. ${
+        `A device tab can only hold logs from one heat pump. ${
           excluded.length === 1 ? "This log belongs" : "These logs belong"
         } to a different heat pump, so ${
           excluded.length === 1 ? "it has" : "they have"
-        } not been analyzed and won't appear in the chart or list below: ${excluded.join(", ")}.`,
+        } not been analyzed and won't appear in the chart or list below: ${excluded.join(", ")}. Add another device tab to analyze it separately.`,
       );
     }
     onAnalyzed();
