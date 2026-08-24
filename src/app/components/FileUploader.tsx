@@ -1,8 +1,8 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { saveAnalysis } from "@/lib/db";
-import { parseNibeLog } from "@/lib/nibeLogParser";
+import { getAnalyses, saveAnalysis } from "@/lib/db";
+import { parseNibeLog, type NibeLogAnalysis } from "@/lib/nibeLogParser";
 
 interface FileUploaderProps {
   onAnalyzed: () => void;
@@ -14,11 +14,39 @@ function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+// Logs can only be analyzed for one heat pump at a time. If records already
+// exist, their serial number wins; otherwise the most common serial number
+// among the newly parsed files establishes it.
+function pickTargetSerial(
+  existingSerials: (string | null)[],
+  parsedSerials: (string | null)[],
+): string | null {
+  const existing = existingSerials.find((s): s is string => Boolean(s));
+  if (existing) return existing;
+
+  const counts = new Map<string, number>();
+  for (const serial of parsedSerials) {
+    if (!serial) continue;
+    counts.set(serial, (counts.get(serial) ?? 0) + 1);
+  }
+
+  let best: string | null = null;
+  let bestCount = 0;
+  for (const [serial, count] of counts) {
+    if (count > bestCount) {
+      best = serial;
+      bestCount = count;
+    }
+  }
+  return best;
+}
+
 export default function FileUploader({ onAnalyzed }: FileUploaderProps) {
   const [files, setFiles] = useState<File[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [excludedNotice, setExcludedNotice] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   const resetInput = () => {
@@ -41,31 +69,44 @@ export default function FileUploader({ onAnalyzed }: FileUploaderProps) {
 
     setFiles(selected);
     setError(null);
-  };
-
-  const analyzeFile = async (file: File) => {
-    const text = await file.text();
-    const result = parseNibeLog(text);
-    await saveAnalysis({
-      fileName: file.name,
-      uploadedAt: new Date().toISOString(),
-      result,
-    });
+    setExcludedNotice(null);
   };
 
   const handleOk = async () => {
     if (files.length === 0) return;
     setIsSaving(true);
     setError(null);
+    setExcludedNotice(null);
 
+    const parsed: { file: File; result: NibeLogAnalysis }[] = [];
     const failed: string[] = [];
     for (const file of files) {
       try {
-        await analyzeFile(file);
+        const text = await file.text();
+        parsed.push({ file, result: parseNibeLog(text) });
       } catch (err) {
         console.error(`Failed to analyze ${file.name}:`, err);
         failed.push(file.name);
       }
+    }
+
+    const existing = await getAnalyses();
+    const targetSerial = pickTargetSerial(
+      existing.map((r) => (r.result as NibeLogAnalysis).serialNumber),
+      parsed.map(({ result }) => result.serialNumber),
+    );
+
+    const excluded: string[] = [];
+    for (const { file, result } of parsed) {
+      if (targetSerial && result.serialNumber && result.serialNumber !== targetSerial) {
+        excluded.push(file.name);
+        continue;
+      }
+      await saveAnalysis({
+        fileName: file.name,
+        uploadedAt: new Date().toISOString(),
+        result,
+      });
     }
 
     setFiles([]);
@@ -74,6 +115,15 @@ export default function FileUploader({ onAnalyzed }: FileUploaderProps) {
     if (failed.length > 0) {
       setError(
         `Could not analyze ${failed.length === 1 ? "this file" : "these files"}: ${failed.join(", ")}. Please check they're valid Nibe log exports.`,
+      );
+    }
+    if (excluded.length > 0) {
+      setExcludedNotice(
+        `Logs can only be analyzed from one heat pump. ${
+          excluded.length === 1 ? "This log belongs" : "These logs belong"
+        } to a different heat pump, so ${
+          excluded.length === 1 ? "it has" : "they have"
+        } not been analyzed and won't appear in the chart or list below: ${excluded.join(", ")}.`,
       );
     }
     onAnalyzed();
@@ -121,6 +171,7 @@ export default function FileUploader({ onAnalyzed }: FileUploaderProps) {
       </div>
 
       {error && <p className="mt-2 text-sm text-hot">{error}</p>}
+      {excludedNotice && <p className="mt-2 text-sm text-hot">{excludedNotice}</p>}
 
       <button
         type="button"

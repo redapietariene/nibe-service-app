@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useState } from "react";
 import type { AnalysisRecord } from "@/lib/db";
 import type { NibeLogAnalysis } from "@/lib/nibeLogParser";
-import { decodeSerialNumber } from "@/lib/serialNumber";
 
 interface AnalysisListProps {
   records: AnalysisRecord[];
@@ -48,7 +47,6 @@ export default function AnalysisList({ records, onDelete, onCommentChange }: Ana
       <ul className="mt-4 flex w-full flex-col gap-3">
         {sorted.map((record) => {
           const analysis = record.result as NibeLogAnalysis;
-          const serialInfo = decodeSerialNumber(analysis.serialNumber);
           return (
             <li
               key={record.id}
@@ -71,14 +69,6 @@ export default function AnalysisList({ records, onDelete, onCommentChange }: Ana
                   <dd className="text-foreground">
                     {analysis.dateFrom ?? "—"} – {analysis.dateTo ?? "—"}
                   </dd>
-                  <dt className="uppercase tracking-wide text-muted">Serial number</dt>
-                  <dd className="text-foreground">{analysis.serialNumber ?? "—"}</dd>
-                  <dt className="uppercase tracking-wide text-muted">Article number</dt>
-                  <dd className="text-foreground">{serialInfo?.articleNumber ?? "—"}</dd>
-                  <dt className="uppercase tracking-wide text-muted">Date of manufacturing</dt>
-                  <dd className="text-foreground">{serialInfo?.manufactureDate ?? "—"}</dd>
-                  <dt className="uppercase tracking-wide text-muted">Software version</dt>
-                  <dd className="text-foreground">{analysis.softwareVersion ?? "—"}</dd>
                   <dt className="uppercase tracking-wide text-muted">Alarms</dt>
                   <dd className={analysis.alarms.length ? "font-medium text-hot" : "text-foreground"}>
                     {analysis.alarms.length

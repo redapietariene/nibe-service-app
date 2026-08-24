@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import AlarmChart from "./components/AlarmChart";
 import AnalysisList from "./components/AnalysisList";
 import FileUploader from "./components/FileUploader";
+import HeatPumpInfo from "./components/HeatPumpInfo";
 import {
   clearAllAnalyses,
   deleteAnalysis,
@@ -77,6 +78,7 @@ export default function Home() {
         </div>
       </section>
 
+      <HeatPumpInfo records={records} />
       <AlarmChart records={records} />
       <AnalysisList
         records={records}
