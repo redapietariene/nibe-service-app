@@ -6,6 +6,7 @@ import AlarmChart from "./components/AlarmChart";
 import AnalysisList from "./components/AnalysisList";
 import FileUploader from "./components/FileUploader";
 import HeatPumpInfo from "./components/HeatPumpInfo";
+import Symptoms from "./components/Symptoms";
 import {
   clearAllAnalyses,
   deleteAnalysis,
@@ -78,7 +79,10 @@ export default function Home() {
         </div>
       </section>
 
-      <HeatPumpInfo records={records} />
+      <div className="grid gap-6 md:grid-cols-2">
+        <HeatPumpInfo records={records} />
+        <Symptoms />
+      </div>
       <AlarmChart records={records} />
       <AnalysisList
         records={records}

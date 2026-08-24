@@ -17,7 +17,7 @@ export default function HeatPumpInfo({ records }: HeatPumpInfoProps) {
       <h2 className="font-display text-lg font-black uppercase tracking-tight text-foreground">
         Heat pump info
       </h2>
-      <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 font-mono text-xs sm:grid-cols-4">
+      <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 font-mono text-xs">
         <dt className="uppercase tracking-wide text-muted">Serial number</dt>
         <dd className="text-foreground">{analysis.serialNumber ?? "—"}</dd>
         <dt className="uppercase tracking-wide text-muted">Article number</dt>
