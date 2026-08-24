@@ -10,8 +10,9 @@ A simple web app for Nibe service, which analyses nibe heat pump log and fetches
 
 ## Architecture
 - Data persists through a browser (in IndexedDB)
-- No backend
-- No user accounts
+- Supabase is being introduced as a backend (CLI installed, `supabase/` project initialized, client/server helpers wired in `src/utils/supabase/`)
+- Supabase client/server helpers and middleware session refresh exist, but nothing in the app calls them yet
+- No user accounts or auth pages yet
 
 ## Running the app
 Run `npm run dev`. The app runs at http://localhost:3000.
@@ -19,6 +20,7 @@ Run `npm run dev`. The app runs at http://localhost:3000.
 ## Conventions
 - New pages go inside the `app/` folder
 - Shared UI components go in `app/components/`
+- Supabase client/server helpers live in `src/utils/supabase/`
 
 ## Do not
 - Do not add npm packages without asking first
