@@ -21,11 +21,13 @@ Run `npm run dev`. The app runs at http://localhost:3000.
 - New pages go inside the `app/` folder
 - Shared UI components go in `app/components/`
 - Supabase client/server helpers live in `src/utils/supabase/`
+- For supabase db updates always create migrations
 
 ## Do not
 - Do not add npm packages without asking first
 - Do not add external libraries without asking first
 - Do not put secrets or API keys in source files — use .env.local for environment variables
+- Do not create supabase db changes without migrations
 
 ## Clean code
 - Keep code clean and simple

@@ -3,6 +3,13 @@ export interface SerialNumberInfo {
   manufactureDate: string;
 }
 
+// The article number (digits 1-6) identifies the product model and stays
+// valid even when the rest of the serial doesn't decode to a real date.
+export function getArticleNumber(serial: string | null): string | null {
+  if (!serial || serial.length < 6) return null;
+  return serial.slice(0, 6);
+}
+
 // Serial number format (see docs/nibe-log-help.md):
 // digits 1-6 = article number, 7-8 = year of manufacture, 9-11 = day of year.
 export function decodeSerialNumber(serial: string | null): SerialNumberInfo | null {
