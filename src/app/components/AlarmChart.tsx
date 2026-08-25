@@ -3,11 +3,14 @@
 import { useMemo, useState } from "react";
 import type { AnalysisRecord } from "@/lib/db";
 import {
+  bucketStartMs,
   combineAlarmBuckets,
   getAlarmCodeSummary,
+  getRecordsTimeRange,
   type AlarmChartGranularity,
 } from "@/lib/alarmChartData";
 import { useAlarmCodeFilter } from "@/lib/useAlarmCodeFilter";
+import TimelineRuler from "@/app/components/TimelineRuler";
 
 interface AlarmChartProps {
   records: AnalysisRecord[];
@@ -15,9 +18,14 @@ interface AlarmChartProps {
 
 const PLOT_HEIGHT_PX = 200;
 const LABEL_ROW_PX = 24;
-const MIN_SLOT_PX = 14;
 const MAX_X_LABELS = 10;
 const TOOLTIP_GAP_PX = 10;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const BAR_GAP_PX = 2;
+// Fixed-pixel flex gaps don't shrink: past this many bars, their combined
+// width can exceed the chart's own width and push everything off-screen.
+const MAX_GAPPED_BARS = 200;
 
 function niceMax(value: number): number {
   if (value <= 0) return 1;
@@ -52,8 +60,38 @@ export default function AlarmChart({ records }: AlarmChartProps) {
     () => combineAlarmBuckets(records, granularity, enabledCodes),
     [records, granularity, enabledCodes]
   );
-  const yMax = useMemo(() => niceMax(data.reduce((max, d) => Math.max(max, d.count), 0)), [data]);
-  const labelStride = Math.max(1, Math.ceil(data.length / MAX_X_LABELS));
+
+  const recordsRange = useMemo(() => getRecordsTimeRange(records), [records]);
+  const domainStart = recordsRange?.start.getTime() ?? null;
+  const domainEnd = recordsRange?.end.getTime() ?? null;
+  const domainKey = domainStart != null && domainEnd != null ? `${domainStart}:${domainEnd}` : null;
+
+  // The ruler defaults to (and resets to) the full analyzed period whenever
+  // the underlying records change, but survives granularity/code toggles.
+  const [rangeKey, setRangeKey] = useState<string | null>(null);
+  const [selectedRange, setSelectedRange] = useState<{ start: number; end: number } | null>(null);
+  if (domainKey !== rangeKey) {
+    setRangeKey(domainKey);
+    setSelectedRange(domainStart != null && domainEnd != null ? { start: domainStart, end: domainEnd } : null);
+  }
+
+  const stepMs = granularity === "day" ? DAY_MS : HOUR_MS;
+
+  const visibleData = useMemo(() => {
+    if (!selectedRange) return data;
+    return data.filter((point) => {
+      const bucketStart = bucketStartMs(point.bucket);
+      return bucketStart + stepMs > selectedRange.start && bucketStart < selectedRange.end;
+    });
+  }, [data, selectedRange, stepMs]);
+
+  const yMax = useMemo(
+    () => niceMax(visibleData.reduce((max, d) => Math.max(max, d.count), 0)),
+    [visibleData]
+  );
+  const labelStride = Math.max(1, Math.ceil(visibleData.length / MAX_X_LABELS));
+  const barGapPx = visibleData.length > MAX_GAPPED_BARS ? 0 : BAR_GAP_PX;
+  const hasRuler = domainStart != null && domainEnd != null && domainEnd > domainStart && selectedRange;
 
   return (
     <div className="w-full rounded-md border border-line bg-surface p-5">
@@ -185,7 +223,7 @@ export default function AlarmChart({ records }: AlarmChartProps) {
               </tr>
             </thead>
             <tbody>
-              {data.map((point) => (
+              {visibleData.map((point) => (
                 <tr key={point.bucket} className="border-t border-line">
                   <td className="py-1 pr-4 text-foreground">{point.label}</td>
                   <td className="py-1 text-foreground">{point.count}</td>
@@ -204,19 +242,19 @@ export default function AlarmChart({ records }: AlarmChartProps) {
             <span>{Math.round(yMax / 2)}</span>
             <span>0</span>
           </div>
-          <div className="min-w-0 flex-1 overflow-x-auto">
+          <div className="min-w-0 flex-1">
             <div
-              className="flex min-w-full items-end gap-[2px] border-b border-line"
-              style={{ width: `${data.length * MIN_SLOT_PX}px`, height: PLOT_HEIGHT_PX }}
+              className="flex w-full items-end border-b border-line"
+              style={{ height: PLOT_HEIGHT_PX, gap: barGapPx }}
             >
-              {data.map((point) => {
+              {visibleData.map((point) => {
                 const codesText = point.codes
                   .map((c) => (c.count > 1 ? `${c.code} ×${c.count}` : c.code))
                   .join(", ");
                 const tooltipText =
                   point.count > 0 ? `${codesText} · ${point.label}` : `No alarms · ${point.label}`;
                 return (
-                  <div key={point.bucket} className="flex h-full flex-1 items-end justify-center">
+                  <div key={point.bucket} className="flex h-full min-w-0 flex-1 items-end justify-center">
                     <div
                       tabIndex={0}
                       role="img"
@@ -247,11 +285,8 @@ export default function AlarmChart({ records }: AlarmChartProps) {
                 );
               })}
             </div>
-            <div
-              className="mt-1 flex min-w-full"
-              style={{ width: `${data.length * MIN_SLOT_PX}px` }}
-            >
-              {data.map((point, index) => (
+            <div className="mt-1 flex w-full">
+              {visibleData.map((point, index) => (
                 <div
                   key={point.bucket}
                   className="flex-1 text-center font-mono text-[10px] text-muted"
@@ -261,6 +296,17 @@ export default function AlarmChart({ records }: AlarmChartProps) {
                 </div>
               ))}
             </div>
+
+            {hasRuler && selectedRange && (
+              <TimelineRuler
+                domainStart={domainStart as number}
+                domainEnd={domainEnd as number}
+                start={selectedRange.start}
+                end={selectedRange.end}
+                minRangeMs={stepMs}
+                onChange={(start, end) => setSelectedRange({ start, end })}
+              />
+            )}
           </div>
         </div>
       )}
