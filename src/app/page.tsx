@@ -12,6 +12,7 @@ import {
   addDevice,
   clearDeviceAnalyses,
   deleteAnalysis,
+  deleteDevice,
   getAnalyses,
   getDevices,
   updateAnalysisComment,
@@ -65,6 +66,19 @@ export default function Home() {
     selectDevice(newId);
   };
 
+  const handleDeleteDevice = async (deviceId: number) => {
+    if (devices.length <= 1) return;
+    if (
+      !window.confirm(
+        "Delete this device and all its uploaded log analyses? This cannot be undone.",
+      )
+    )
+      return;
+    await deleteDevice(deviceId);
+    await loadDevices();
+    await loadRecords();
+  };
+
   const handleClearDeviceLogs = async () => {
     if (activeDeviceId === null) return;
     if (!window.confirm("Delete all uploaded log analyses for this device? This cannot be undone.")) return;
@@ -110,6 +124,7 @@ export default function Home() {
             activeDeviceId={activeDeviceId}
             onSelect={selectDevice}
             onAddDevice={handleAddDevice}
+            onDeleteDevice={handleDeleteDevice}
           />
           <div>
             <FileUploader deviceId={activeDeviceId} onAnalyzed={loadRecords} />

@@ -100,6 +100,17 @@ export async function clearDeviceAnalyses(deviceId: number): Promise<void> {
   });
 }
 
+export async function deleteDevice(deviceId: number): Promise<void> {
+  await clearDeviceAnalyses(deviceId);
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(DEVICES_STORE, "readwrite");
+    const request = tx.objectStore(DEVICES_STORE).delete(deviceId);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+}
+
 export async function saveAnalysis(record: Omit<AnalysisRecord, "id">): Promise<number> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
