@@ -34,6 +34,34 @@ function parseTimestamp(value: string): Date {
   return new Date(value.replace(" ", "T"));
 }
 
+// The full date range covered by the analyzed logs, independent of chart
+// granularity or alarm code filtering — used as the timeline ruler's domain.
+export function getRecordsTimeRange(records: AnalysisRecord[]): { start: Date; end: Date } | null {
+  let rangeStart: Date | null = null;
+  let rangeEnd: Date | null = null;
+
+  for (const record of records) {
+    const analysis = record.result as NibeLogAnalysis;
+    if (analysis.dateFrom) {
+      const from = parseTimestamp(analysis.dateFrom);
+      if (!rangeStart || from < rangeStart) rangeStart = from;
+    }
+    if (analysis.dateTo) {
+      const to = parseTimestamp(analysis.dateTo);
+      if (!rangeEnd || to > rangeEnd) rangeEnd = to;
+    }
+  }
+
+  return rangeStart && rangeEnd ? { start: rangeStart, end: rangeEnd } : null;
+}
+
+// Parses a bucket key ("2026-08-04" or "2026-08-04 06:00") back to the local
+// timestamp it represents, matching how dayBucketOf/hourBucketOf built it.
+export function bucketStartMs(bucket: string): number {
+  const iso = bucket.includes(" ") ? bucket.replace(" ", "T") : `${bucket}T00:00:00`;
+  return new Date(iso).getTime();
+}
+
 function dayBucketOf(date: Date): string {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, "0");
@@ -67,8 +95,6 @@ export function combineAlarmBuckets(
   enabledCodes: ReadonlySet<string>
 ): AlarmChartPoint[] {
   const totals = new Map<string, Map<string, number>>();
-  let rangeStart: Date | null = null;
-  let rangeEnd: Date | null = null;
 
   for (const record of records) {
     const analysis = record.result as NibeLogAnalysis;
@@ -81,18 +107,11 @@ export function combineAlarmBuckets(
         totals.set(bucket, bucketCodes);
       }
     }
-
-    if (analysis.dateFrom) {
-      const from = parseTimestamp(analysis.dateFrom);
-      if (!rangeStart || from < rangeStart) rangeStart = from;
-    }
-    if (analysis.dateTo) {
-      const to = parseTimestamp(analysis.dateTo);
-      if (!rangeEnd || to > rangeEnd) rangeEnd = to;
-    }
   }
 
-  if (!rangeStart || !rangeEnd) return [];
+  const overallRange = getRecordsTimeRange(records);
+  if (!overallRange) return [];
+  const { start: rangeStart, end: rangeEnd } = overallRange;
 
   const pointFor = (bucket: string, label: string): AlarmChartPoint => {
     const codes = Array.from(totals.get(bucket)?.entries() ?? [])
