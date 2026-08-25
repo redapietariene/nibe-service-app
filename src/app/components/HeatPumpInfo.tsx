@@ -13,15 +13,18 @@ export default function HeatPumpInfo({ records }: HeatPumpInfoProps) {
   const analysis = records[0]?.result as NibeLogAnalysis | undefined;
   const serialNumber = analysis?.serialNumber ?? null;
 
-  const [modelName, setModelName] = useState<string | null>(null);
+  // Keyed by serial number rather than a single value, so a model name
+  // already fetched for one device tab keeps showing when you switch back
+  // to it, instead of being wiped by whichever serial is active now.
+  const [modelNamesBySerial, setModelNamesBySerial] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const modelName = serialNumber ? (modelNamesBySerial[serialNumber] ?? null) : null;
 
   useEffect(() => {
-    // A previously fetched model name belongs to the old serial number —
-    // clear it so a cleared/re-uploaded heat pump doesn't show a stale model.
+    // An error belongs to whichever serial number triggered it — don't let
+    // it linger when switching to a different device tab.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setModelName(null);
     setError(null);
   }, [serialNumber]);
 
@@ -39,14 +42,12 @@ export default function HeatPumpInfo({ records }: HeatPumpInfoProps) {
       );
       const data = await response.json();
       if (!response.ok || !data.modelName) {
-        setModelName(null);
         setError("Could not find model name for this serial number.");
         return;
       }
-      setModelName(data.modelName);
+      setModelNamesBySerial((prev) => ({ ...prev, [serialNumber]: data.modelName }));
     } catch (err) {
       console.error("Failed to fetch heat pump model name:", err);
-      setModelName(null);
       setError("Could not find model name for this serial number.");
     } finally {
       setLoading(false);
@@ -71,17 +72,19 @@ export default function HeatPumpInfo({ records }: HeatPumpInfoProps) {
         <dd className="text-foreground">{modelName ?? "—"}</dd>
       </dl>
 
-      <div className="mt-3 flex items-center gap-3">
-        <button
-          type="button"
-          onClick={handleGetModelName}
-          disabled={!serialNumber || loading}
-          className="rounded-md bg-hot px-4 py-2 font-mono text-xs font-bold uppercase tracking-wide text-white transition-colors hover:bg-hot/90 disabled:cursor-not-allowed disabled:bg-line disabled:text-muted"
-        >
-          {loading ? "Looking up…" : "Get model name"}
-        </button>
-        {error && <p className="text-sm text-hot">{error}</p>}
-      </div>
+      {!modelName && (
+        <div className="mt-3 flex items-center gap-3">
+          <button
+            type="button"
+            onClick={handleGetModelName}
+            disabled={!serialNumber || loading}
+            className="rounded-md bg-hot px-4 py-2 font-mono text-xs font-bold uppercase tracking-wide text-white transition-colors hover:bg-hot/90 disabled:cursor-not-allowed disabled:bg-line disabled:text-muted"
+          >
+            {loading ? "Looking up…" : "Get model name"}
+          </button>
+          {error && <p className="text-sm text-hot">{error}</p>}
+        </div>
+      )}
     </section>
   );
 }
