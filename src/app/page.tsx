@@ -19,6 +19,8 @@ import {
   type AnalysisRecord,
   type Device,
 } from "@/lib/db";
+import type { NibeLogAnalysis } from "@/lib/nibeLogParser";
+import { deleteSymptomsForSerial } from "@/lib/symptoms";
 
 const ACTIVE_DEVICE_KEY = "nibe:activeDeviceId";
 
@@ -54,6 +56,8 @@ export default function Home() {
       : (sortedDevices[0]?.id ?? null);
   const deviceRecords =
     activeDeviceId === null ? [] : records.filter((r) => r.deviceId === activeDeviceId);
+  const activeSerialNumber =
+    (deviceRecords[0]?.result as NibeLogAnalysis | undefined)?.serialNumber ?? null;
 
   const selectDevice = (id: number) => {
     setStoredActiveDeviceId(id);
@@ -74,6 +78,10 @@ export default function Home() {
       )
     )
       return;
+    const deviceSerial = (
+      records.find((r) => r.deviceId === deviceId)?.result as NibeLogAnalysis | undefined
+    )?.serialNumber;
+    if (deviceSerial) await deleteSymptomsForSerial(deviceSerial);
     await deleteDevice(deviceId);
     await loadDevices();
     await loadRecords();
@@ -144,7 +152,7 @@ export default function Home() {
 
       <div className="grid gap-6 md:grid-cols-2">
         <HeatPumpInfo records={deviceRecords} />
-        <Symptoms />
+        <Symptoms serialNumber={activeSerialNumber} />
       </div>
       <AlarmChart records={deviceRecords} />
       <AnalysisList
