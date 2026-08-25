@@ -48,6 +48,18 @@ export function parseNibeLog(text: string): NibeLogAnalysis {
   const firstRow = dataRows[0];
   const lastRow = dataRows[dataRows.length - 1];
 
+  // Logs can start with placeholder rows where every column is "-" (device
+  // hasn't reported a sample yet), so pull these from the first row that
+  // actually has a value rather than assuming dataRows[0] is populated.
+  const firstValueAt = (columnIndex: number): string | null => {
+    if (columnIndex < 0) return null;
+    for (const row of dataRows) {
+      const value = row[columnIndex];
+      if (value && value !== "-") return value;
+    }
+    return null;
+  };
+
   // An alarm "occurrence" is counted when the alarm code changes to a new
   // non-empty value, not on every sample row it stays active for.
   const alarmsByCode = new Map<string, NibeAlarm>();
@@ -91,8 +103,8 @@ export function parseNibeLog(text: string): NibeLogAnalysis {
       .sort((a, b) => a.bucket.localeCompare(b.bucket));
 
   return {
-    serialNumber: serialIndex >= 0 ? firstRow[serialIndex] ?? null : null,
-    softwareVersion: softwareIndex >= 0 ? firstRow[softwareIndex] ?? null : null,
+    serialNumber: firstValueAt(serialIndex),
+    softwareVersion: firstValueAt(softwareIndex),
     dateFrom: firstRow[TIMESTAMP_COLUMN] ?? null,
     dateTo: lastRow[TIMESTAMP_COLUMN] ?? null,
     alarms: Array.from(alarmsByCode.values()),
