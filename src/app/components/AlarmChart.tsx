@@ -14,6 +14,9 @@ import TimelineRuler from "@/app/components/TimelineRuler";
 
 interface AlarmChartProps {
   records: AnalysisRecord[];
+  // False inside the standalone /chart/[deviceId] view itself, so it can't
+  // open another copy of itself.
+  showExpandLink?: boolean;
 }
 
 const PLOT_HEIGHT_PX = 200;
@@ -47,10 +50,18 @@ interface HoverTooltip {
   placement: "above" | "below";
 }
 
-export default function AlarmChart({ records }: AlarmChartProps) {
+export default function AlarmChart({ records, showExpandLink = true }: AlarmChartProps) {
   const [granularity, setGranularity] = useState<AlarmChartGranularity>("day");
   const [showTable, setShowTable] = useState(false);
   const [hoverTooltip, setHoverTooltip] = useState<HoverTooltip | null>(null);
+
+  const deviceId = records[0]?.deviceId ?? null;
+  const openLargeView = () => {
+    if (deviceId == null) return;
+    const url = `/chart/${deviceId}`;
+    const opened = window.open(url, `nibe-chart-${deviceId}`, "width=1400,height=900,resizable=yes,scrollbars=yes");
+    if (!opened) window.open(url, "_blank");
+  };
 
   const alarmCodeSummaries = useMemo(() => getAlarmCodeSummary(records), [records]);
   const alarmCodes = useMemo(() => alarmCodeSummaries.map((s) => s.code), [alarmCodeSummaries]);
@@ -94,8 +105,31 @@ export default function AlarmChart({ records }: AlarmChartProps) {
   const hasRuler = domainStart != null && domainEnd != null && domainEnd > domainStart && selectedRange;
 
   return (
-    <div className="w-full rounded-md border border-line bg-surface p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="relative w-full rounded-md border border-line bg-surface p-5">
+      {showExpandLink && (
+        <button
+          type="button"
+          onClick={openLargeView}
+          disabled={deviceId == null}
+          aria-label="Open large view in a new window"
+          title="Open large view in a new window"
+          className="group absolute right-3 top-3 flex h-7 w-7 items-center justify-center rounded border border-line text-muted outline-none transition-colors hover:border-cold hover:bg-cold-soft hover:text-cold focus-visible:ring-2 focus-visible:ring-cold disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-line disabled:hover:bg-transparent disabled:hover:text-muted"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.8}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className="h-3.5 w-3.5 transition-transform group-hover:-translate-y-0.5 group-hover:translate-x-0.5"
+          >
+            <path d="M13.5 6H5.75A1.75 1.75 0 0 0 4 7.75v10.5c0 .966.784 1.75 1.75 1.75h10.5A1.75 1.75 0 0 0 18 18.25V10.5" />
+            <path d="M9 15 21 3M21 3h-5.5M21 3v5.5" />
+          </svg>
+        </button>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-2 pr-9">
         <h2 className="font-display text-lg font-black uppercase tracking-tight text-foreground">
           Alarms over time
         </h2>
