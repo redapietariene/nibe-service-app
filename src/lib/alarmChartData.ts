@@ -86,6 +86,51 @@ const HOUR_LABEL_FORMATTER = new Intl.DateTimeFormat(undefined, {
   hour12: false,
 });
 
+export interface ChartBucket {
+  bucket: string;
+  label: string;
+}
+
+// Builds a continuous bucket sequence spanning the given date range, so gaps
+// show as zero/empty rather than being skipped and compressing the time
+// axis. Shared by the alarm bars and the temperature lines so both panels
+// plot against the exact same buckets and stay pixel-aligned.
+export function buildBucketSequence(
+  range: { start: Date; end: Date },
+  granularity: AlarmChartGranularity
+): ChartBucket[] {
+  const { start: rangeStart, end: rangeEnd } = range;
+  const buckets: ChartBucket[] = [];
+
+  if (granularity === "day") {
+    const cursor = new Date(rangeStart.getFullYear(), rangeStart.getMonth(), rangeStart.getDate());
+    const end = new Date(rangeEnd.getFullYear(), rangeEnd.getMonth(), rangeEnd.getDate());
+    while (cursor <= end) {
+      buckets.push({ bucket: dayBucketOf(cursor), label: DAY_LABEL_FORMATTER.format(cursor) });
+      cursor.setDate(cursor.getDate() + 1);
+    }
+  } else {
+    const cursor = new Date(
+      rangeStart.getFullYear(),
+      rangeStart.getMonth(),
+      rangeStart.getDate(),
+      rangeStart.getHours()
+    );
+    const end = new Date(
+      rangeEnd.getFullYear(),
+      rangeEnd.getMonth(),
+      rangeEnd.getDate(),
+      rangeEnd.getHours()
+    );
+    while (cursor <= end) {
+      buckets.push({ bucket: hourBucketOf(cursor), label: HOUR_LABEL_FORMATTER.format(cursor) });
+      cursor.setHours(cursor.getHours() + 1);
+    }
+  }
+
+  return buckets;
+}
+
 // Builds a continuous bucket sequence spanning the analyzed logs' full date
 // range, so gaps with zero alarms show as zero-height columns rather than
 // being skipped and compressing the time axis.
@@ -111,43 +156,12 @@ export function combineAlarmBuckets(
 
   const overallRange = getRecordsTimeRange(records);
   if (!overallRange) return [];
-  const { start: rangeStart, end: rangeEnd } = overallRange;
 
-  const pointFor = (bucket: string, label: string): AlarmChartPoint => {
+  return buildBucketSequence(overallRange, granularity).map(({ bucket, label }) => {
     const codes = Array.from(totals.get(bucket)?.entries() ?? [])
       .map(([code, count]) => ({ code, count }))
       .sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
     const count = codes.reduce((sum, c) => sum + c.count, 0);
     return { bucket, label, count, codes };
-  };
-
-  const points: AlarmChartPoint[] = [];
-
-  if (granularity === "day") {
-    const cursor = new Date(rangeStart.getFullYear(), rangeStart.getMonth(), rangeStart.getDate());
-    const end = new Date(rangeEnd.getFullYear(), rangeEnd.getMonth(), rangeEnd.getDate());
-    while (cursor <= end) {
-      points.push(pointFor(dayBucketOf(cursor), DAY_LABEL_FORMATTER.format(cursor)));
-      cursor.setDate(cursor.getDate() + 1);
-    }
-  } else {
-    const cursor = new Date(
-      rangeStart.getFullYear(),
-      rangeStart.getMonth(),
-      rangeStart.getDate(),
-      rangeStart.getHours()
-    );
-    const end = new Date(
-      rangeEnd.getFullYear(),
-      rangeEnd.getMonth(),
-      rangeEnd.getDate(),
-      rangeEnd.getHours()
-    );
-    while (cursor <= end) {
-      points.push(pointFor(hourBucketOf(cursor), HOUR_LABEL_FORMATTER.format(cursor)));
-      cursor.setHours(cursor.getHours() + 1);
-    }
-  }
-
-  return points;
+  });
 }
