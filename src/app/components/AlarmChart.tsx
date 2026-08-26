@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type MouseEvent } from "react";
 import type { AnalysisRecord } from "@/lib/db";
 import {
   bucketStartMs,
@@ -10,6 +10,10 @@ import {
   type AlarmChartGranularity,
 } from "@/lib/alarmChartData";
 import { useAlarmCodeFilter } from "@/lib/useAlarmCodeFilter";
+import { useTemperatureSeries } from "@/lib/useTemperatureSeries";
+import { useTemperatureColumnFilter } from "@/lib/useTemperatureColumnFilter";
+import { combineTemperatureBuckets, getTemperatureColumns } from "@/lib/temperatureChartData";
+import { getSeriesStyle } from "@/lib/seriesStyle";
 import TimelineRuler from "@/app/components/TimelineRuler";
 
 interface AlarmChartProps {
@@ -17,6 +21,9 @@ interface AlarmChartProps {
   // False inside the standalone /chart/[deviceId] view itself, so it can't
   // open another copy of itself.
   showExpandLink?: boolean;
+  // Only offered in the large standalone view — the compact embedded card
+  // stays alarms-only.
+  enableTemperatureOverlay?: boolean;
 }
 
 const PLOT_HEIGHT_PX = 200;
@@ -46,11 +53,51 @@ function barHeight(count: number, yMax: number): number {
 interface HoverTooltip {
   x: number;
   y: number;
-  text: string;
+  text: string | string[];
   placement: "above" | "below";
 }
 
-export default function AlarmChart({ records, showExpandLink = true }: AlarmChartProps) {
+function formatTemp(value: number): string {
+  return value.toFixed(1);
+}
+
+// Padded, evenly-split bounds for the temperature axis (unlike the alarm
+// count axis, 0 isn't a meaningful floor here — outdoor temps go negative).
+function paddedRange(min: number, max: number): { min: number; max: number } {
+  if (min === max) return { min: min - 1, max: max + 1 };
+  const pad = (max - min) * 0.1;
+  return { min: min - pad, max: max + pad };
+}
+
+interface LinePoint {
+  x: number;
+  y: number | null;
+}
+
+// Splits a line's points into contiguous runs so a null (no sample in that
+// bucket) breaks the line instead of interpolating across the gap.
+function buildLineSegments(points: LinePoint[]): { x: number; y: number }[][] {
+  const segments: { x: number; y: number }[][] = [];
+  let current: { x: number; y: number }[] = [];
+  for (const p of points) {
+    if (p.y === null) {
+      if (current.length > 0) {
+        segments.push(current);
+        current = [];
+      }
+    } else {
+      current.push({ x: p.x, y: p.y });
+    }
+  }
+  if (current.length > 0) segments.push(current);
+  return segments;
+}
+
+export default function AlarmChart({
+  records,
+  showExpandLink = true,
+  enableTemperatureOverlay = false,
+}: AlarmChartProps) {
   const [granularity, setGranularity] = useState<AlarmChartGranularity>("day");
   const [showTable, setShowTable] = useState(false);
   const [hoverTooltip, setHoverTooltip] = useState<HoverTooltip | null>(null);
@@ -104,6 +151,92 @@ export default function AlarmChart({ records, showExpandLink = true }: AlarmChar
   const barGapPx = visibleData.length > MAX_GAPPED_BARS ? 0 : BAR_GAP_PX;
   const hasRuler = domainStart != null && domainEnd != null && domainEnd > domainStart && selectedRange;
 
+  // Loaded from its own IndexedDB store on demand — see useTemperatureSeries
+  // — so the compact embedded chart (enableTemperatureOverlay=false) never
+  // pays for this fetch.
+  const { seriesByAnalysisId, loading: temperatureLoading } = useTemperatureSeries(
+    enableTemperatureOverlay ? records : []
+  );
+  const temperatureColumns = useMemo(
+    () => (enableTemperatureOverlay ? getTemperatureColumns(seriesByAnalysisId) : []),
+    [enableTemperatureOverlay, seriesByAnalysisId]
+  );
+  const temperatureKeys = useMemo(() => temperatureColumns.map((c) => c.key), [temperatureColumns]);
+  const labelByTemperatureKey = useMemo(
+    () => new Map(temperatureColumns.map((c) => [c.key, c.label])),
+    [temperatureColumns]
+  );
+  const styleByTemperatureKey = useMemo(
+    () => new Map(temperatureColumns.map((c, i) => [c.key, getSeriesStyle(i)])),
+    [temperatureColumns]
+  );
+  const {
+    enabledColumns: enabledTempColumns,
+    isEnabled: isTempEnabled,
+    toggle: toggleTemp,
+    showAll: showAllTemp,
+    hideAll: hideAllTemp,
+  } = useTemperatureColumnFilter(temperatureKeys);
+
+  // Deliberately independent of enabledTempColumns — this is the expensive
+  // per-row aggregation (see combineTemperatureBuckets), so a filter toggle
+  // must not re-trigger it. Which columns actually get drawn is a separate,
+  // cheap decision made where the data is consumed below.
+  const temperatureData = useMemo(() => {
+    if (!recordsRange) return [];
+    return combineTemperatureBuckets(seriesByAnalysisId, recordsRange, granularity);
+  }, [seriesByAnalysisId, recordsRange, granularity]);
+
+  const visibleTemperatureData = useMemo(() => {
+    if (!selectedRange) return temperatureData;
+    return temperatureData.filter((point) => {
+      const bucketStart = bucketStartMs(point.bucket);
+      return bucketStart + stepMs > selectedRange.start && bucketStart < selectedRange.end;
+    });
+  }, [temperatureData, selectedRange, stepMs]);
+
+  const temperatureRange = useMemo(() => {
+    let min = Infinity;
+    let max = -Infinity;
+    for (const point of visibleTemperatureData) {
+      for (const key of enabledTempColumns) {
+        const value = point.values[key];
+        if (value !== null) {
+          if (value < min) min = value;
+          if (value > max) max = value;
+        }
+      }
+    }
+    return Number.isFinite(min) && Number.isFinite(max) ? paddedRange(min, max) : null;
+  }, [visibleTemperatureData, enabledTempColumns]);
+
+  const [tempHoverIndex, setTempHoverIndex] = useState<number | null>(null);
+
+  const handleTempHover = (e: MouseEvent<HTMLDivElement>) => {
+    if (visibleTemperatureData.length === 0) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const fraction = (e.clientX - rect.left) / rect.width;
+    const index = Math.min(
+      visibleTemperatureData.length - 1,
+      Math.max(0, Math.floor(fraction * visibleTemperatureData.length))
+    );
+    setTempHoverIndex(index);
+    const point = visibleTemperatureData[index];
+    const lines = [
+      point.label,
+      ...Array.from(enabledTempColumns).map((key) => {
+        const value = point.values[key];
+        return `${labelByTemperatureKey.get(key) ?? key}: ${value === null ? "–" : `${formatTemp(value)}°C`}`;
+      }),
+    ];
+    setHoverTooltip({ x: e.clientX, y: rect.top, text: lines, placement: "above" });
+  };
+
+  const clearTempHover = () => {
+    setTempHoverIndex(null);
+    setHoverTooltip(null);
+  };
+
   return (
     <div className="relative w-full rounded-md border border-line bg-surface p-5">
       {showExpandLink && (
@@ -129,6 +262,87 @@ export default function AlarmChart({ records, showExpandLink = true }: AlarmChar
           </svg>
         </button>
       )}
+      <div className={enableTemperatureOverlay ? "flex flex-col gap-6 lg:flex-row" : undefined}>
+        {enableTemperatureOverlay && (
+          <aside className="w-full flex-shrink-0 lg:w-64">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-mono text-[11px] uppercase tracking-wide text-muted">
+                Temperature lines
+                {temperatureColumns.length > 0 && (
+                  <span>
+                    {" "}
+                    ({enabledTempColumns.size}/{temperatureColumns.length})
+                  </span>
+                )}
+              </h3>
+            </div>
+
+            {temperatureColumns.length > 0 && (
+              <div className="mt-1 flex items-center gap-3 font-mono text-[11px] uppercase tracking-wide">
+                <button
+                  type="button"
+                  onClick={showAllTemp}
+                  disabled={enabledTempColumns.size === temperatureColumns.length}
+                  className="text-cold underline underline-offset-4 hover:text-hot disabled:cursor-not-allowed disabled:text-muted disabled:no-underline"
+                >
+                  Show all
+                </button>
+                <button
+                  type="button"
+                  onClick={hideAllTemp}
+                  disabled={enabledTempColumns.size === 0}
+                  className="text-cold underline underline-offset-4 hover:text-hot disabled:cursor-not-allowed disabled:text-muted disabled:no-underline"
+                >
+                  Hide all
+                </button>
+              </div>
+            )}
+
+            <div className="mt-2 flex flex-col gap-1 lg:max-h-[520px] lg:overflow-y-auto">
+              {temperatureColumns.map((col, i) => {
+                const style = getSeriesStyle(i);
+                const enabled = isTempEnabled(col.key);
+                return (
+                  <button
+                    key={col.key}
+                    type="button"
+                    onClick={() => toggleTemp(col.key)}
+                    aria-pressed={enabled}
+                    title={col.label}
+                    className={`flex items-center gap-2 rounded-md border px-2 py-1.5 text-left font-mono text-[11px] transition-colors ${
+                      enabled
+                        ? "border-line bg-background text-foreground"
+                        : "border-line/60 bg-transparent text-muted hover:border-line"
+                    }`}
+                  >
+                    <svg width="16" height="8" className="flex-shrink-0" aria-hidden="true">
+                      <line
+                        x1="0"
+                        y1="4"
+                        x2="16"
+                        y2="4"
+                        stroke={enabled ? style.colorVar : "var(--line)"}
+                        strokeWidth={2}
+                        strokeDasharray={style.dashArray}
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    <span className="truncate">{col.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {!temperatureLoading && temperatureColumns.length === 0 && (
+              <p className="mt-2 text-xs text-muted">
+                No temperature data stored for these logs yet. Re-upload them to include temperature
+                lines.
+              </p>
+            )}
+          </aside>
+        )}
+
+        <div className="min-w-0 flex-1">
       <div className="flex flex-wrap items-center justify-between gap-2 pr-9">
         <h2 className="font-display text-lg font-black uppercase tracking-tight text-foreground">
           Alarms over time
@@ -345,9 +559,147 @@ export default function AlarmChart({ records, showExpandLink = true }: AlarmChar
         </div>
       )}
 
+      {enableTemperatureOverlay && (
+        <div className="mt-6 border-t border-line pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-lg font-black uppercase tracking-tight text-foreground">
+              Temperatures
+            </h2>
+            {temperatureRange && (
+              <span className="font-mono text-[11px] uppercase tracking-wide text-muted">°C</span>
+            )}
+          </div>
+
+          {temperatureLoading ? (
+            <p className="mt-4 text-sm text-muted">Loading temperature data…</p>
+          ) : temperatureColumns.length === 0 ? (
+            <p className="mt-4 text-sm text-muted">
+              No temperature data stored for these logs. Re-upload them to include temperature charts.
+            </p>
+          ) : enabledTempColumns.size === 0 ? (
+            <p className="mt-4 text-sm text-muted">
+              All temperature lines are switched off. Turn one on in the panel on the left to see it
+              on the chart.
+            </p>
+          ) : (
+            <div className="mt-4 flex gap-2">
+              <div
+                className="flex flex-shrink-0 flex-col justify-between text-right font-mono text-[10px] text-muted"
+                style={{ height: PLOT_HEIGHT_PX }}
+              >
+                <span>{temperatureRange ? formatTemp(temperatureRange.max) : ""}</span>
+                <span>
+                  {temperatureRange ? formatTemp((temperatureRange.max + temperatureRange.min) / 2) : ""}
+                </span>
+                <span>{temperatureRange ? formatTemp(temperatureRange.min) : ""}</span>
+              </div>
+              <div className="min-w-0 flex-1">
+                <div
+                  className="relative w-full border-b border-line"
+                  style={{ height: PLOT_HEIGHT_PX }}
+                  onMouseMove={handleTempHover}
+                  onMouseLeave={clearTempHover}
+                >
+                  {temperatureRange && visibleTemperatureData.length > 0 && (
+                    <svg
+                      viewBox={`0 0 100 ${PLOT_HEIGHT_PX}`}
+                      preserveAspectRatio="none"
+                      className="absolute inset-0 h-full w-full"
+                      aria-hidden="true"
+                    >
+                      {Array.from(enabledTempColumns).map((key) => {
+                        const style = styleByTemperatureKey.get(key);
+                        if (!style) return null;
+                        const points: LinePoint[] = visibleTemperatureData.map((point, i) => {
+                          const value = point.values[key];
+                          return {
+                            x: ((i + 0.5) / visibleTemperatureData.length) * 100,
+                            y:
+                              value === null
+                                ? null
+                                : PLOT_HEIGHT_PX -
+                                  ((value - temperatureRange.min) /
+                                    (temperatureRange.max - temperatureRange.min)) *
+                                    PLOT_HEIGHT_PX,
+                          };
+                        });
+                        return buildLineSegments(points).map((segment, si) => (
+                          <polyline
+                            key={`${key}-${si}`}
+                            points={segment.map((p) => `${p.x},${p.y}`).join(" ")}
+                            fill="none"
+                            stroke={style.colorVar}
+                            strokeWidth={2}
+                            strokeLinejoin="round"
+                            strokeLinecap="round"
+                            strokeDasharray={style.dashArray}
+                            vectorEffect="non-scaling-stroke"
+                          />
+                        ));
+                      })}
+                    </svg>
+                  )}
+
+                  {temperatureRange &&
+                    Array.from(enabledTempColumns).map((key) => {
+                      const style = styleByTemperatureKey.get(key);
+                      if (!style) return null;
+                      let lastIndex = -1;
+                      for (let i = visibleTemperatureData.length - 1; i >= 0; i--) {
+                        if (visibleTemperatureData[i].values[key] !== null) {
+                          lastIndex = i;
+                          break;
+                        }
+                      }
+                      if (lastIndex === -1) return null;
+                      const value = visibleTemperatureData[lastIndex].values[key] as number;
+                      const xPct = ((lastIndex + 0.5) / visibleTemperatureData.length) * 100;
+                      const yPx =
+                        PLOT_HEIGHT_PX -
+                        ((value - temperatureRange.min) / (temperatureRange.max - temperatureRange.min)) *
+                          PLOT_HEIGHT_PX;
+                      return (
+                        <span
+                          key={key}
+                          aria-hidden="true"
+                          className="pointer-events-none absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-surface"
+                          style={{ left: `${xPct}%`, top: yPx, backgroundColor: style.colorVar }}
+                        />
+                      );
+                    })}
+
+                  {tempHoverIndex !== null && visibleTemperatureData.length > 0 && (
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-0 h-full w-px bg-foreground/20"
+                      style={{
+                        left: `${((tempHoverIndex + 0.5) / visibleTemperatureData.length) * 100}%`,
+                      }}
+                    />
+                  )}
+                </div>
+                <div className="mt-1 flex w-full">
+                  {visibleTemperatureData.map((point, index) => (
+                    <div
+                      key={point.bucket}
+                      className="flex-1 text-center font-mono text-[10px] text-muted"
+                      style={{ height: LABEL_ROW_PX }}
+                    >
+                      {index % labelStride === 0 ? point.label : ""}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+        </div>
+      </div>
+
       {hoverTooltip && (
         <div
-          className="pointer-events-none fixed z-50 whitespace-nowrap rounded-md bg-panel px-2.5 py-1.5 font-mono text-xs text-panel-foreground shadow-lg"
+          className="pointer-events-none fixed z-50 rounded-md bg-panel px-2.5 py-1.5 font-mono text-xs text-panel-foreground shadow-lg"
           style={{
             left: hoverTooltip.x,
             top: hoverTooltip.y,
@@ -357,7 +709,17 @@ export default function AlarmChart({ records, showExpandLink = true }: AlarmChar
                 : `translate(-50%, ${TOOLTIP_GAP_PX}px)`,
           }}
         >
-          {hoverTooltip.text}
+          {Array.isArray(hoverTooltip.text) ? (
+            <div className="flex flex-col gap-0.5">
+              {hoverTooltip.text.map((line, i) => (
+                <div key={i} className={`whitespace-nowrap ${i === 0 ? "text-panel-muted" : ""}`}>
+                  {line}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <span className="whitespace-nowrap">{hoverTooltip.text}</span>
+          )}
         </div>
       )}
     </div>

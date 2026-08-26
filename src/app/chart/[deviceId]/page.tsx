@@ -59,7 +59,7 @@ export default function LargeChartPage() {
         ) : records.length === 0 ? (
           <p className="text-sm text-muted">No log files analyzed yet for this device.</p>
         ) : (
-          <AlarmChart records={records} showExpandLink={false} />
+          <AlarmChart records={records} showExpandLink={false} enableTemperatureOverlay />
         )}
       </div>
     </div>
