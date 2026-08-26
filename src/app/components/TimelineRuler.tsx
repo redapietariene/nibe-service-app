@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useResetOnKeyChange } from "@/lib/useResetOnKeyChange";
 
 interface TimelineRulerProps {
   domainStart: number;
@@ -76,12 +77,7 @@ export default function TimelineRuler({
   // when the analyzed period spans weeks (see zoomToSelection below).
   // Resets to the full domain whenever the underlying records change.
   const domainKey = `${domainStart}:${domainEnd}`;
-  const [viewDomainKey, setViewDomainKey] = useState(domainKey);
-  const [view, setView] = useState({ start: domainStart, end: domainEnd });
-  if (domainKey !== viewDomainKey) {
-    setViewDomainKey(domainKey);
-    setView({ start: domainStart, end: domainEnd });
-  }
+  const [view, setView] = useResetOnKeyChange(domainKey, () => ({ start: domainStart, end: domainEnd }));
 
   const viewStart = clamp(view.start, domainStart, domainEnd);
   const viewEnd = clamp(view.end, domainStart, domainEnd);
@@ -132,24 +128,29 @@ export default function TimelineRuler({
     // delta, which is what makes fine dragging possible.
     const deltaTime = ((e.clientX - drag.startX) / drag.trackWidth) * viewSpan;
 
+    // Bounded by the current view, not the full domain: the track only has
+    // pixels for what's currently zoomed in on, so dragging past its edge
+    // would otherwise keep changing the selection while the handle — drawn
+    // from a 0-100% clamp against the view — visibly freezes at the edge.
+    // "Zoom out" is the way to reach further than the current view.
     if (drag.mode === "move") {
       const rangeLen = drag.originEnd - drag.originStart;
       let nextStart = drag.originStart + deltaTime;
       let nextEnd = drag.originEnd + deltaTime;
-      if (nextStart < domainStart) {
-        nextStart = domainStart;
-        nextEnd = domainStart + rangeLen;
+      if (nextStart < viewStart) {
+        nextStart = viewStart;
+        nextEnd = viewStart + rangeLen;
       }
-      if (nextEnd > domainEnd) {
-        nextEnd = domainEnd;
-        nextStart = domainEnd - rangeLen;
+      if (nextEnd > viewEnd) {
+        nextEnd = viewEnd;
+        nextStart = viewEnd - rangeLen;
       }
       scheduleChange(nextStart, nextEnd);
     } else if (drag.mode === "resize-start") {
-      const nextStart = clamp(drag.originStart + deltaTime, domainStart, drag.originEnd - effectiveMinRange);
+      const nextStart = clamp(drag.originStart + deltaTime, viewStart, drag.originEnd - effectiveMinRange);
       scheduleChange(nextStart, drag.originEnd);
     } else {
-      const nextEnd = clamp(drag.originEnd + deltaTime, drag.originStart + effectiveMinRange, domainEnd);
+      const nextEnd = clamp(drag.originEnd + deltaTime, drag.originStart + effectiveMinRange, viewEnd);
       scheduleChange(drag.originStart, nextEnd);
     }
   };
@@ -165,14 +166,17 @@ export default function TimelineRuler({
     const step = (e.shiftKey ? 5 : 1) * effectiveMinRange;
     const dir = e.key === "ArrowRight" ? 1 : -1;
 
+    // Bounded by the current view, not the full domain — same reasoning as
+    // onPointerMove above, so keyboard nudging can't drift the selection
+    // past what the ruler is currently showing either.
     if (which === "resize-start") {
-      if (e.key === "Home") return onChange(domainStart, end);
+      if (e.key === "Home") return onChange(viewStart, end);
       if (e.key === "End") return onChange(end - effectiveMinRange, end);
-      onChange(clamp(start + dir * step, domainStart, end - effectiveMinRange), end);
+      onChange(clamp(start + dir * step, viewStart, end - effectiveMinRange), end);
     } else {
       if (e.key === "Home") return onChange(start, start + effectiveMinRange);
-      if (e.key === "End") return onChange(start, domainEnd);
-      onChange(start, clamp(end + dir * step, start + effectiveMinRange, domainEnd));
+      if (e.key === "End") return onChange(start, viewEnd);
+      onChange(start, clamp(end + dir * step, start + effectiveMinRange, viewEnd));
     }
   };
 
@@ -281,7 +285,7 @@ export default function TimelineRuler({
           role="slider"
           tabIndex={0}
           aria-label="Range start"
-          aria-valuemin={domainStart}
+          aria-valuemin={viewStart}
           aria-valuemax={end - effectiveMinRange}
           aria-valuenow={start}
           data-drag-mode="resize-start"
@@ -303,7 +307,7 @@ export default function TimelineRuler({
           tabIndex={0}
           aria-label="Range end"
           aria-valuemin={start + effectiveMinRange}
-          aria-valuemax={domainEnd}
+          aria-valuemax={viewEnd}
           aria-valuenow={end}
           data-drag-mode="resize-end"
           onPointerDown={beginDrag}

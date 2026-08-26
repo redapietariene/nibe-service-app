@@ -9,8 +9,10 @@ import {
   deriveGranularity,
   getAlarmCodeSummary,
   getRecordsTimeRange,
+  granularityLabel,
 } from "@/lib/alarmChartData";
 import { useAlarmCodeFilter } from "@/lib/useAlarmCodeFilter";
+import { useResetOnKeyChange } from "@/lib/useResetOnKeyChange";
 import { useTemperatureSeries } from "@/lib/useTemperatureSeries";
 import { useTemperatureColumnFilter } from "@/lib/useTemperatureColumnFilter";
 import { combineTemperatureBuckets, getTemperatureColumns } from "@/lib/temperatureChartData";
@@ -157,12 +159,10 @@ export default function AlarmChart({
 
   // The ruler defaults to (and resets to) the full analyzed period whenever
   // the underlying records change, but survives granularity/code toggles.
-  const [rangeKey, setRangeKey] = useState<string | null>(null);
-  const [selectedRange, setSelectedRange] = useState<{ start: number; end: number } | null>(null);
-  if (domainKey !== rangeKey) {
-    setRangeKey(domainKey);
-    setSelectedRange(domainStart != null && domainEnd != null ? { start: domainStart, end: domainEnd } : null);
-  }
+  const [selectedRange, setSelectedRange] = useResetOnKeyChange<{ start: number; end: number } | null>(
+    domainKey,
+    () => (domainStart != null && domainEnd != null ? { start: domainStart, end: domainEnd } : null)
+  );
 
   // Chart resolution follows how narrow the ruler's current selection is —
   // no manual day/hour toggle needed. Falls back to the full analyzed span
@@ -175,10 +175,22 @@ export default function AlarmChart({
   const granularity = deriveGranularity(visibleSpanMs);
   const stepMs = bucketStepMs(granularity);
 
-  const data = useMemo(
-    () => combineAlarmBuckets(records, granularity, enabledCodes),
-    [records, granularity, enabledCodes]
-  );
+  // At "minute" granularity the selection is always under 6h (see
+  // deriveGranularity) — bounding bucket generation to it, instead of the
+  // full analyzed range, keeps zooming into a few minutes of a months-long
+  // log cheap. Kept as plain numbers (not the selectedRange object) so the
+  // memos below only recompute when they actually matter, not on every
+  // ruler drag while day/hour granularity is active.
+  const minuteRangeStart = granularity === "minute" ? selectedRange?.start ?? null : null;
+  const minuteRangeEnd = granularity === "minute" ? selectedRange?.end ?? null : null;
+
+  const data = useMemo(() => {
+    const minuteRange =
+      minuteRangeStart != null && minuteRangeEnd != null
+        ? { start: new Date(minuteRangeStart), end: new Date(minuteRangeEnd) }
+        : undefined;
+    return combineAlarmBuckets(records, granularity, enabledCodes, minuteRange);
+  }, [records, granularity, enabledCodes, minuteRangeStart, minuteRangeEnd]);
 
   const visibleData = useMemo(() => {
     if (!selectedRange) return data;
@@ -229,8 +241,12 @@ export default function AlarmChart({
   // cheap decision made where the data is consumed below.
   const temperatureData = useMemo(() => {
     if (!recordsRange) return [];
-    return combineTemperatureBuckets(seriesByAnalysisId, recordsRange, granularity);
-  }, [seriesByAnalysisId, recordsRange, granularity]);
+    const range =
+      minuteRangeStart != null && minuteRangeEnd != null
+        ? { start: new Date(minuteRangeStart), end: new Date(minuteRangeEnd) }
+        : recordsRange;
+    return combineTemperatureBuckets(seriesByAnalysisId, range, granularity);
+  }, [seriesByAnalysisId, recordsRange, granularity, minuteRangeStart, minuteRangeEnd]);
 
   const visibleTemperatureData = useMemo(() => {
     if (!selectedRange) return temperatureData;
@@ -441,7 +457,7 @@ export default function AlarmChart({
             title="Resolution follows the timeline ruler's selected range below"
             className="rounded border border-line px-2 py-1 uppercase tracking-wide text-muted"
           >
-            By {granularity}
+            By {granularityLabel(granularity)}
           </span>
           <button
             type="button"

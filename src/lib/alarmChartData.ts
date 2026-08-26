@@ -27,6 +27,16 @@ export function deriveGranularity(spanMs: number): AlarmChartGranularity {
   return "minute";
 }
 
+// Human-readable bucket width for a granularity, for display next to the
+// chart. "minute" buckets are actually MINUTE_BUCKET_MINUTES wide, not
+// literally one minute, so the label is derived here rather than assumed
+// by callers.
+export function granularityLabel(granularity: AlarmChartGranularity): string {
+  if (granularity === "day") return "day";
+  if (granularity === "hour") return "hour";
+  return `${MINUTE_BUCKET_MINUTES} min`;
+}
+
 export interface AlarmCodeSummary {
   code: string;
   count: number;
@@ -186,10 +196,19 @@ export function buildBucketSequence(
 // Builds a continuous bucket sequence spanning the analyzed logs' full date
 // range, so gaps with zero alarms show as zero-height columns rather than
 // being skipped and compressing the time axis.
+//
+// `minuteRange`, when given, bounds bucket generation for "minute"
+// granularity to that window instead of the full records range. Minute
+// granularity only ever applies to a selection under 6h (deriveGranularity
+// above), so without this, zooming into a few minutes of a months-long log
+// would still build and Intl-format thousands of 15-min buckets nothing
+// will render. Day/hour granularity keep spanning the full range — their
+// bucket counts stay small regardless of how the log's overall period.
 export function combineAlarmBuckets(
   records: AnalysisRecord[],
   granularity: AlarmChartGranularity,
-  enabledCodes: ReadonlySet<string>
+  enabledCodes: ReadonlySet<string>,
+  minuteRange?: { start: Date; end: Date }
 ): AlarmChartPoint[] {
   const totals = new Map<string, Map<string, number>>();
 
@@ -203,7 +222,7 @@ export function combineAlarmBuckets(
             ? timestamp.slice(0, 10)
             : granularity === "hour"
             ? `${timestamp.slice(0, 13)}:00`
-            : minuteBucketOf(new Date(timestamp.replace(" ", "T")));
+            : minuteBucketOf(parseTimestamp(timestamp));
         const bucketCodes = totals.get(bucket) ?? new Map<string, number>();
         bucketCodes.set(alarm.code, (bucketCodes.get(alarm.code) ?? 0) + 1);
         totals.set(bucket, bucketCodes);
@@ -213,8 +232,9 @@ export function combineAlarmBuckets(
 
   const overallRange = getRecordsTimeRange(records);
   if (!overallRange) return [];
+  const sequenceRange = granularity === "minute" && minuteRange ? minuteRange : overallRange;
 
-  return buildBucketSequence(overallRange, granularity).map(({ bucket, label }) => {
+  return buildBucketSequence(sequenceRange, granularity).map(({ bucket, label }) => {
     const codes = Array.from(totals.get(bucket)?.entries() ?? [])
       .map(([code, count]) => ({ code, count }))
       .sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true }));
