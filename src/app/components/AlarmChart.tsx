@@ -12,10 +12,20 @@ import {
   granularityLabel,
 } from "@/lib/alarmChartData";
 import { useAlarmCodeFilter } from "@/lib/useAlarmCodeFilter";
+import { useDebouncedValue } from "@/lib/useDebouncedValue";
 import { useResetOnKeyChange } from "@/lib/useResetOnKeyChange";
 import { useTemperatureSeries } from "@/lib/useTemperatureSeries";
 import { useTemperatureColumnFilter } from "@/lib/useTemperatureColumnFilter";
-import { combineTemperatureBuckets, getTemperatureColumns } from "@/lib/temperatureChartData";
+import {
+  buildDomainBuckets,
+  canPrecomputeDomain,
+  formatTemperatureResolution,
+  getTemperatureColumns,
+  pickBucketMs,
+  scanRawOrBucketed,
+  sliceDomainBuckets,
+  type TemperatureSeriesResult,
+} from "@/lib/temperatureChartData";
 import {
   buildPrioRuns,
   clipPrioRuns,
@@ -52,9 +62,10 @@ const MAX_X_LABELS = 10;
 const TOOLTIP_GAP_PX = 10;
 // The ruler's own minimum selectable span. Deliberately independent of
 // chart granularity — granularity is derived from the selection (see
-// deriveGranularity), not the other way around, so this just needs to be
-// small enough to reach the finest bucket size.
-const MIN_SELECT_RANGE_MS = 5 * 60 * 1000;
+// deriveGranularity), not the other way around. Set low enough to reach
+// the temperature panel's raw per-sample mode (see buildTemperatureSeries),
+// which needs to be able to zoom into a window of just a few seconds.
+const MIN_SELECT_RANGE_MS = 1000;
 const BAR_GAP_PX = 2;
 // Fixed-pixel flex gaps don't shrink: past this many bars, their combined
 // width can exceed the chart's own width and push everything off-screen.
@@ -235,31 +246,56 @@ export default function AlarmChart({
     hideAll: hideAllTemp,
   } = useTemperatureColumnFilter(temperatureKeys);
 
-  // Deliberately independent of enabledTempColumns — this is the expensive
-  // per-row aggregation (see combineTemperatureBuckets), so a filter toggle
-  // must not re-trigger it. Which columns actually get drawn is a separate,
-  // cheap decision made where the data is consumed below.
-  const temperatureData = useMemo(() => {
-    if (!recordsRange) return [];
-    const range =
-      minuteRangeStart != null && minuteRangeEnd != null
-        ? { start: new Date(minuteRangeStart), end: new Date(minuteRangeEnd) }
-        : recordsRange;
-    return combineTemperatureBuckets(seriesByAnalysisId, range, granularity);
-  }, [seriesByAnalysisId, recordsRange, granularity, minuteRangeStart, minuteRangeEnd]);
+  // Which bucket width the live selection wants (see pickBucketMs) — cheap
+  // arithmetic, updates live every render so the ruler's *position* never
+  // lags. The ladder has ~20 steps, so a continuous shrink/grow drag can
+  // cross several of them per second — debounced below into settledBucketMs
+  // before it's allowed to trigger the expensive full-domain rebuild, so
+  // that rebuild fires once after dragging pauses instead of on every
+  // intermediate frame (which was blocking the drag itself).
+  const tempSpanMs = selectedRange ? selectedRange.end - selectedRange.start : 0;
+  const liveBucketMs = pickBucketMs(tempSpanMs);
+  const settledBucketMs = useDebouncedValue(liveBucketMs, 200);
+  const domainSpanMs = domainStart != null && domainEnd != null ? domainEnd - domainStart : 0;
+  const useDomainPrecompute =
+    domainStart != null && domainEnd != null && canPrecomputeDomain(domainSpanMs, settledBucketMs);
 
-  const visibleTemperatureData = useMemo(() => {
-    if (!selectedRange) return temperatureData;
-    return temperatureData.filter((point) => {
-      const bucketStart = bucketStartMs(point.bucket);
-      return bucketStart + stepMs > selectedRange.start && bucketStart < selectedRange.end;
-    });
-  }, [temperatureData, selectedRange, stepMs]);
+  // The expensive per-row aggregation (scans every loaded row) — but
+  // memoized purely on the *settled* resolution tier and the loaded
+  // records, never on the live selection, so dragging the ruler is a cheap
+  // slice below instead of a rescan; the resolution itself briefly stays
+  // at its last-settled value while dragging fast, then sharpens once it
+  // stops. Mirrors how the alarm chart's own bucket data is cached per
+  // granularity tier. Only used when the tier is coarse enough for a
+  // full-domain array to be a reasonable size (see canPrecomputeDomain);
+  // for finer tiers — which by construction only apply to an
+  // already-narrow selection — scanning the live window directly (below)
+  // is cheap enough to stay fully live, no debounce needed.
+  const domainBuckets = useMemo(() => {
+    if (!useDomainPrecompute || domainStart == null || domainEnd == null) return null;
+    return buildDomainBuckets(seriesByAnalysisId, { start: domainStart, end: domainEnd }, settledBucketMs);
+  }, [seriesByAnalysisId, useDomainPrecompute, domainStart, domainEnd, settledBucketMs]);
+
+  // Deliberately independent of enabledTempColumns — a filter toggle must
+  // not re-trigger the aggregation above. Which columns actually get drawn
+  // is a separate, cheap decision made where the data is consumed below.
+  const temperatureSeries = useMemo((): TemperatureSeriesResult => {
+    if (!selectedRange) return { points: [], raw: false, bucketMs: null };
+    if (domainBuckets) {
+      return {
+        points: sliceDomainBuckets(domainBuckets, selectedRange, settledBucketMs),
+        raw: false,
+        bucketMs: settledBucketMs,
+      };
+    }
+    return scanRawOrBucketed(seriesByAnalysisId, selectedRange, liveBucketMs);
+  }, [selectedRange, domainBuckets, seriesByAnalysisId, settledBucketMs, liveBucketMs]);
+  const temperaturePoints = temperatureSeries.points;
 
   const temperatureRange = useMemo(() => {
     let min = Infinity;
     let max = -Infinity;
-    for (const point of visibleTemperatureData) {
+    for (const point of temperaturePoints) {
       for (const key of enabledTempColumns) {
         const value = point.values[key];
         if (value !== null) {
@@ -269,20 +305,38 @@ export default function AlarmChart({
       }
     }
     return Number.isFinite(min) && Number.isFinite(max) ? paddedRange(min, max) : null;
-  }, [visibleTemperatureData, enabledTempColumns]);
+  }, [temperaturePoints, enabledTempColumns]);
+
+  // Points are positioned by real elapsed time, not array index — raw
+  // samples can have uneven gaps, and a bucket at the window's edge can be
+  // partial-width, so index-based spacing would misplace them.
+  const timeToPct = (timeMs: number): number => {
+    if (!selectedRange) return 0;
+    const span = selectedRange.end - selectedRange.start;
+    return span > 0 ? ((timeMs - selectedRange.start) / span) * 100 : 0;
+  };
 
   const [tempHoverIndex, setTempHoverIndex] = useState<number | null>(null);
 
   const handleTempHover = (e: MouseEvent<HTMLDivElement>) => {
-    if (visibleTemperatureData.length === 0) return;
+    if (temperaturePoints.length === 0 || !selectedRange) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const fraction = (e.clientX - rect.left) / rect.width;
-    const index = Math.min(
-      visibleTemperatureData.length - 1,
-      Math.max(0, Math.floor(fraction * visibleTemperatureData.length))
-    );
+    const fraction = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const targetMs = selectedRange.start + fraction * (selectedRange.end - selectedRange.start);
+    // Points aren't evenly spaced (raw samples can have gaps; a bucket at
+    // the window's edge can be partial), so find the nearest one by actual
+    // time instead of assuming a fixed pixel-per-point width.
+    let index = 0;
+    let bestDelta = Infinity;
+    for (let i = 0; i < temperaturePoints.length; i++) {
+      const delta = Math.abs(temperaturePoints[i].timeMs - targetMs);
+      if (delta < bestDelta) {
+        bestDelta = delta;
+        index = i;
+      }
+    }
     setTempHoverIndex(index);
-    const point = visibleTemperatureData[index];
+    const point = temperaturePoints[index];
     const lines = [
       point.label,
       ...Array.from(enabledTempColumns).map((key) => {
@@ -664,7 +718,15 @@ export default function AlarmChart({
               Temperatures
             </h2>
             {temperatureRange && (
-              <span className="font-mono text-[11px] uppercase tracking-wide text-muted">°C</span>
+              <span className="flex items-center gap-2 font-mono text-[11px] uppercase tracking-wide text-muted">
+                <span
+                  title="Resolution follows the timeline ruler's selected range below"
+                  className="rounded border border-line px-2 py-1"
+                >
+                  {formatTemperatureResolution(temperatureSeries)}
+                </span>
+                °C
+              </span>
             )}
           </div>
 
@@ -698,7 +760,7 @@ export default function AlarmChart({
                   onMouseMove={handleTempHover}
                   onMouseLeave={clearTempHover}
                 >
-                  {temperatureRange && visibleTemperatureData.length > 0 && (
+                  {temperatureRange && temperaturePoints.length > 0 && (
                     <svg
                       viewBox={`0 0 100 ${plotHeightPx}`}
                       preserveAspectRatio="none"
@@ -708,10 +770,10 @@ export default function AlarmChart({
                       {Array.from(enabledTempColumns).map((key) => {
                         const style = styleByTemperatureKey.get(key);
                         if (!style) return null;
-                        const points: LinePoint[] = visibleTemperatureData.map((point, i) => {
+                        const points: LinePoint[] = temperaturePoints.map((point) => {
                           const value = point.values[key];
                           return {
-                            x: ((i + 0.5) / visibleTemperatureData.length) * 100,
+                            x: timeToPct(point.timeMs),
                             y:
                               value === null
                                 ? null
@@ -743,15 +805,15 @@ export default function AlarmChart({
                       const style = styleByTemperatureKey.get(key);
                       if (!style) return null;
                       let lastIndex = -1;
-                      for (let i = visibleTemperatureData.length - 1; i >= 0; i--) {
-                        if (visibleTemperatureData[i].values[key] !== null) {
+                      for (let i = temperaturePoints.length - 1; i >= 0; i--) {
+                        if (temperaturePoints[i].values[key] !== null) {
                           lastIndex = i;
                           break;
                         }
                       }
                       if (lastIndex === -1) return null;
-                      const value = visibleTemperatureData[lastIndex].values[key] as number;
-                      const xPct = ((lastIndex + 0.5) / visibleTemperatureData.length) * 100;
+                      const value = temperaturePoints[lastIndex].values[key] as number;
+                      const xPct = timeToPct(temperaturePoints[lastIndex].timeMs);
                       const yPx =
                         plotHeightPx -
                         ((value - temperatureRange.min) / (temperatureRange.max - temperatureRange.min)) *
@@ -766,12 +828,12 @@ export default function AlarmChart({
                       );
                     })}
 
-                  {tempHoverIndex !== null && visibleTemperatureData.length > 0 && (
+                  {tempHoverIndex !== null && temperaturePoints[tempHoverIndex] && (
                     <div
                       aria-hidden="true"
                       className="pointer-events-none absolute top-0 h-full w-px bg-foreground/20"
                       style={{
-                        left: `${((tempHoverIndex + 0.5) / visibleTemperatureData.length) * 100}%`,
+                        left: `${timeToPct(temperaturePoints[tempHoverIndex].timeMs)}%`,
                       }}
                     />
                   )}
