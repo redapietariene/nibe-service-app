@@ -26,6 +26,9 @@ export interface TemperatureSeriesRecord {
   columns: string[];
   timestamps: number[];
   values: (number | null)[][];
+  // Optional because records saved before the priority timeline shipped
+  // don't have it — those logs need re-uploading to back-fill it.
+  prio?: (string | null)[];
 }
 
 function openDb(): Promise<IDBDatabase> {
