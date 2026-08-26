@@ -23,11 +23,14 @@ export interface NibeLogAnalysis {
 
 // Columnar rather than row-of-objects: one values array per column, indexed
 // in parallel with `timestamps`, so charts can pull a single series without
-// walking every row.
+// walking every row. `prio` rides along the same timestamps — it's the
+// heat pump's current task ("Prio" column), not a temperature, but it's
+// sampled on the same rows so there's no reason to duplicate the row walk.
 export interface TemperatureSeries {
   columns: string[];
   timestamps: number[];
   values: (number | null)[][];
+  prio: (string | null)[];
 }
 
 export interface NibeLogParseResult {
@@ -61,7 +64,7 @@ export function parseNibeLogFull(text: string): NibeLogParseResult {
       alarmCountsByDay: [],
       alarmCountsByHour: [],
     },
-    temperatureSeries: { columns: [], timestamps: [], values: [] },
+    temperatureSeries: { columns: [], timestamps: [], values: [], prio: [] },
   };
 
   if (lines.length < 2) {
@@ -72,6 +75,7 @@ export function parseNibeLogFull(text: string): NibeLogParseResult {
   const larmIndex = header.indexOf("Larmnummer");
   const serialIndex = header.indexOf("Serienummer");
   const softwareIndex = header.indexOf("Mjukvaruversion");
+  const prioIndex = header.indexOf("Prio");
   const temperatureColumnIndexes = header
     .map((label, index) => (TEMPERATURE_UNIT.test(label) ? index : -1))
     .filter((index) => index >= 0);
@@ -101,6 +105,7 @@ export function parseNibeLogFull(text: string): NibeLogParseResult {
 
   const timestamps: number[] = [];
   const temperatureValues: (number | null)[][] = temperatureColumnIndexes.map(() => []);
+  const prioValues: (string | null)[] = [];
 
   for (const row of dataRows) {
     const code = larmIndex >= 0 ? row[larmIndex] : undefined;
@@ -139,6 +144,8 @@ export function parseNibeLogFull(text: string): NibeLogParseResult {
       const value = raw && raw !== "-" ? Number.parseFloat(raw) : null;
       temperatureValues[i].push(value !== null && Number.isNaN(value) ? null : value);
     });
+    const prioRaw = prioIndex >= 0 ? row[prioIndex] : undefined;
+    prioValues.push(prioRaw && prioRaw !== "-" ? prioRaw : null);
   }
 
   const toSortedBuckets = (counts: Map<string, number>): AlarmCountBucket[] =>
@@ -160,6 +167,7 @@ export function parseNibeLogFull(text: string): NibeLogParseResult {
       columns: temperatureColumnIndexes.map((index) => header[index]),
       timestamps,
       values: temperatureValues,
+      prio: prioValues,
     },
   };
 }

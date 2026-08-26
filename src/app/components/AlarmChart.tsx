@@ -13,6 +13,13 @@ import { useAlarmCodeFilter } from "@/lib/useAlarmCodeFilter";
 import { useTemperatureSeries } from "@/lib/useTemperatureSeries";
 import { useTemperatureColumnFilter } from "@/lib/useTemperatureColumnFilter";
 import { combineTemperatureBuckets, getTemperatureColumns } from "@/lib/temperatureChartData";
+import {
+  buildPrioRuns,
+  clipPrioRuns,
+  downsamplePrioRuns,
+  getPrioValues,
+  type PrioDisplaySegment,
+} from "@/lib/prioChartData";
 import { getSeriesStyle } from "@/lib/seriesStyle";
 import TimelineRuler from "@/app/components/TimelineRuler";
 
@@ -27,6 +34,16 @@ interface AlarmChartProps {
 }
 
 const PLOT_HEIGHT_PX = 200;
+// The large view stacks three panels (alarms, temperatures, activity) and
+// is aimed at a laptop screen, so its bar/line plots run shorter than the
+// compact embedded chart's — the goal is all three fitting without a
+// vertical scrollbar.
+const OVERLAY_PLOT_HEIGHT_PX = 130;
+const PRIO_BAR_HEIGHT_PX = 36;
+// Activity can switch far more often than there are pixels to show it —
+// this caps how many segments the timeline ever renders, resampling
+// denser data down to it (see downsamplePrioRuns).
+const PRIO_MAX_COLUMNS = 800;
 const LABEL_ROW_PX = 24;
 const MAX_X_LABELS = 10;
 const TOOLTIP_GAP_PX = 10;
@@ -45,9 +62,25 @@ function niceMax(value: number): number {
   return niceResidual * magnitude;
 }
 
-function barHeight(count: number, yMax: number): number {
+function barHeight(count: number, yMax: number, heightPx: number): number {
   if (count <= 0) return yMax > 0 ? 2 : 0;
-  return Math.max(2, Math.round((count / yMax) * PLOT_HEIGHT_PX));
+  return Math.max(2, Math.round((count / yMax) * heightPx));
+}
+
+const PRIO_TIME_FORMAT = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+function formatDuration(ms: number): string {
+  const minutes = ms / 60000;
+  if (minutes < 60) return `${Math.max(1, Math.round(minutes))} min`;
+  const hours = minutes / 60;
+  if (hours < 48) return `${Math.round(hours * 10) / 10} h`;
+  return `${Math.round(hours / 24)} d`;
 }
 
 interface HoverTooltip {
@@ -235,6 +268,50 @@ export default function AlarmChart({
   const clearTempHover = () => {
     setTempHoverIndex(null);
     setHoverTooltip(null);
+  };
+
+  const plotHeightPx = enableTemperatureOverlay ? OVERLAY_PLOT_HEIGHT_PX : PLOT_HEIGHT_PX;
+
+  // Same fetch as the temperature panel — `prio` rides along on the same
+  // per-row series (see nibeLogParser.ts) — so no extra IndexedDB read.
+  const prioRuns = useMemo(
+    () => (enableTemperatureOverlay ? buildPrioRuns(seriesByAnalysisId) : []),
+    [enableTemperatureOverlay, seriesByAnalysisId]
+  );
+  const prioValues = useMemo(() => getPrioValues(prioRuns), [prioRuns]);
+  const styleByPrioValue = useMemo(
+    () => new Map(prioValues.map((value, i) => [value, getSeriesStyle(i)])),
+    [prioValues]
+  );
+  const visiblePrioRuns = useMemo(() => {
+    if (!selectedRange) return prioRuns;
+    return clipPrioRuns(prioRuns, selectedRange.start, selectedRange.end);
+  }, [prioRuns, selectedRange]);
+
+  // Resampled to a fixed column budget so a segment is never sub-pixel
+  // wide, no matter how often activity switches or how wide the ruler is
+  // open — see downsamplePrioRuns.
+  const prioSegments = useMemo(() => {
+    if (!selectedRange) return [];
+    return downsamplePrioRuns(visiblePrioRuns, selectedRange.start, selectedRange.end, PRIO_MAX_COLUMNS);
+  }, [visiblePrioRuns, selectedRange]);
+
+  const showPrioTooltip = (target: HTMLElement, segment: PrioDisplaySegment) => {
+    if (segment.value === null) return;
+    const rect = target.getBoundingClientRect();
+    const lines = [
+      segment.isMixed ? `Activity ${segment.value} (most of this segment)` : `Activity ${segment.value}`,
+      `${PRIO_TIME_FORMAT.format(segment.startMs)} → ${PRIO_TIME_FORMAT.format(segment.endMs)} (${formatDuration(segment.endMs - segment.startMs)})`,
+    ];
+    if (segment.breakdown) {
+      const total = segment.breakdown.reduce((sum, b) => sum + b.ms, 0);
+      lines.push(
+        segment.breakdown
+          .map((b) => `${b.value}: ${Math.round((b.ms / total) * 100)}%`)
+          .join(" · ")
+      );
+    }
+    setHoverTooltip({ x: rect.left + rect.width / 2, y: rect.top, text: lines, placement: "above" });
   };
 
   return (
@@ -484,7 +561,7 @@ export default function AlarmChart({
         <div className="mt-4 flex gap-2">
           <div
             className="flex flex-shrink-0 flex-col justify-between text-right font-mono text-[10px] text-muted"
-            style={{ height: PLOT_HEIGHT_PX }}
+            style={{ height: plotHeightPx }}
           >
             <span>{yMax}</span>
             <span>{Math.round(yMax / 2)}</span>
@@ -493,7 +570,7 @@ export default function AlarmChart({
           <div className="min-w-0 flex-1">
             <div
               className="flex w-full items-end border-b border-line"
-              style={{ height: PLOT_HEIGHT_PX, gap: barGapPx }}
+              style={{ height: plotHeightPx, gap: barGapPx }}
             >
               {visibleData.map((point) => {
                 const codesText = point.codes
@@ -527,40 +604,49 @@ export default function AlarmChart({
                       className={`mx-auto w-full max-w-[24px] rounded-t-[4px] outline-none focus-visible:ring-2 focus-visible:ring-cold ${
                         point.count > 0 ? "bg-cold" : "bg-line"
                       }`}
-                      style={{ height: barHeight(point.count, yMax) }}
+                      style={{ height: barHeight(point.count, yMax, plotHeightPx) }}
                     />
                   </div>
                 );
               })}
             </div>
-            <div className="mt-1 flex w-full">
-              {visibleData.map((point, index) => (
-                <div
-                  key={point.bucket}
-                  className="flex-1 text-center font-mono text-[10px] text-muted"
-                  style={{ height: LABEL_ROW_PX }}
-                >
-                  {index % labelStride === 0 ? point.label : ""}
-                </div>
-              ))}
-            </div>
 
-            {hasRuler && selectedRange && (
-              <TimelineRuler
-                domainStart={domainStart as number}
-                domainEnd={domainEnd as number}
-                start={selectedRange.start}
-                end={selectedRange.end}
-                minRangeMs={stepMs}
-                onChange={(start, end) => setSelectedRange({ start, end })}
-              />
+            {/* In the large view, the x-axis labels and ruler are shared by
+                all three panels (see the bottom of this component) instead
+                of repeating under each one — that's most of the vertical
+                space this layout needs to save. */}
+            {!enableTemperatureOverlay && (
+              <>
+                <div className="mt-1 flex w-full">
+                  {visibleData.map((point, index) => (
+                    <div
+                      key={point.bucket}
+                      className="flex-1 text-center font-mono text-[10px] text-muted"
+                      style={{ height: LABEL_ROW_PX }}
+                    >
+                      {index % labelStride === 0 ? point.label : ""}
+                    </div>
+                  ))}
+                </div>
+
+                {hasRuler && selectedRange && (
+                  <TimelineRuler
+                    domainStart={domainStart as number}
+                    domainEnd={domainEnd as number}
+                    start={selectedRange.start}
+                    end={selectedRange.end}
+                    minRangeMs={stepMs}
+                    onChange={(start, end) => setSelectedRange({ start, end })}
+                  />
+                )}
+              </>
             )}
           </div>
         </div>
       )}
 
       {enableTemperatureOverlay && (
-        <div className="mt-6 border-t border-line pt-4">
+        <div className="mt-4 border-t border-line pt-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="font-display text-lg font-black uppercase tracking-tight text-foreground">
               Temperatures
@@ -571,21 +657,21 @@ export default function AlarmChart({
           </div>
 
           {temperatureLoading ? (
-            <p className="mt-4 text-sm text-muted">Loading temperature data…</p>
+            <p className="mt-3 text-sm text-muted">Loading temperature data…</p>
           ) : temperatureColumns.length === 0 ? (
-            <p className="mt-4 text-sm text-muted">
+            <p className="mt-3 text-sm text-muted">
               No temperature data stored for these logs. Re-upload them to include temperature charts.
             </p>
           ) : enabledTempColumns.size === 0 ? (
-            <p className="mt-4 text-sm text-muted">
+            <p className="mt-3 text-sm text-muted">
               All temperature lines are switched off. Turn one on in the panel on the left to see it
               on the chart.
             </p>
           ) : (
-            <div className="mt-4 flex gap-2">
+            <div className="mt-3 flex gap-2">
               <div
                 className="flex flex-shrink-0 flex-col justify-between text-right font-mono text-[10px] text-muted"
-                style={{ height: PLOT_HEIGHT_PX }}
+                style={{ height: plotHeightPx }}
               >
                 <span>{temperatureRange ? formatTemp(temperatureRange.max) : ""}</span>
                 <span>
@@ -596,13 +682,13 @@ export default function AlarmChart({
               <div className="min-w-0 flex-1">
                 <div
                   className="relative w-full border-b border-line"
-                  style={{ height: PLOT_HEIGHT_PX }}
+                  style={{ height: plotHeightPx }}
                   onMouseMove={handleTempHover}
                   onMouseLeave={clearTempHover}
                 >
                   {temperatureRange && visibleTemperatureData.length > 0 && (
                     <svg
-                      viewBox={`0 0 100 ${PLOT_HEIGHT_PX}`}
+                      viewBox={`0 0 100 ${plotHeightPx}`}
                       preserveAspectRatio="none"
                       className="absolute inset-0 h-full w-full"
                       aria-hidden="true"
@@ -617,10 +703,10 @@ export default function AlarmChart({
                             y:
                               value === null
                                 ? null
-                                : PLOT_HEIGHT_PX -
+                                : plotHeightPx -
                                   ((value - temperatureRange.min) /
                                     (temperatureRange.max - temperatureRange.min)) *
-                                    PLOT_HEIGHT_PX,
+                                    plotHeightPx,
                           };
                         });
                         return buildLineSegments(points).map((segment, si) => (
@@ -655,9 +741,9 @@ export default function AlarmChart({
                       const value = visibleTemperatureData[lastIndex].values[key] as number;
                       const xPct = ((lastIndex + 0.5) / visibleTemperatureData.length) * 100;
                       const yPx =
-                        PLOT_HEIGHT_PX -
+                        plotHeightPx -
                         ((value - temperatureRange.min) / (temperatureRange.max - temperatureRange.min)) *
-                          PLOT_HEIGHT_PX;
+                          plotHeightPx;
                       return (
                         <span
                           key={key}
@@ -678,20 +764,73 @@ export default function AlarmChart({
                     />
                   )}
                 </div>
-                <div className="mt-1 flex w-full">
-                  {visibleTemperatureData.map((point, index) => (
-                    <div
-                      key={point.bucket}
-                      className="flex-1 text-center font-mono text-[10px] text-muted"
-                      style={{ height: LABEL_ROW_PX }}
-                    >
-                      {index % labelStride === 0 ? point.label : ""}
-                    </div>
-                  ))}
-                </div>
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {enableTemperatureOverlay && (
+        <div className="mt-4 border-t border-line pt-3">
+          <h2 className="font-display text-lg font-black uppercase tracking-tight text-foreground">
+            Activity
+          </h2>
+
+          {temperatureLoading ? (
+            <p className="mt-3 text-sm text-muted">Loading activity data…</p>
+          ) : prioValues.length === 0 ? (
+            <p className="mt-3 text-sm text-muted">
+              No activity data stored for these logs. Re-upload them to include the activity timeline.
+            </p>
+          ) : (
+            <div
+              className="relative mt-3 flex w-full overflow-hidden rounded-sm bg-line/30"
+              style={{ height: PRIO_BAR_HEIGHT_PX }}
+            >
+              {selectedRange &&
+                prioSegments.map((segment, i) => {
+                  if (segment.value === null) return null;
+                  const rangeSpan = selectedRange.end - selectedRange.start;
+                  const widthPct =
+                    rangeSpan > 0 ? ((segment.endMs - segment.startMs) / rangeSpan) * 100 : 0;
+                  const style = styleByPrioValue.get(segment.value);
+                  return (
+                    <div
+                      key={`${segment.startMs}-${i}`}
+                      tabIndex={0}
+                      role="img"
+                      aria-label={`Activity ${segment.value}, ${PRIO_TIME_FORMAT.format(segment.startMs)} to ${PRIO_TIME_FORMAT.format(segment.endMs)}`}
+                      onMouseEnter={(e) => showPrioTooltip(e.currentTarget, segment)}
+                      onMouseMove={(e) => showPrioTooltip(e.currentTarget, segment)}
+                      onMouseLeave={() => setHoverTooltip(null)}
+                      onFocus={(e) => showPrioTooltip(e.currentTarget, segment)}
+                      onBlur={() => setHoverTooltip(null)}
+                      className="flex h-full items-center justify-center overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-hot"
+                      style={{ width: `${widthPct}%`, backgroundColor: style?.colorVar }}
+                    >
+                      {widthPct > 3 && (
+                        <span className="truncate px-1 font-mono text-[10px] font-bold text-white">
+                          {segment.value}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {enableTemperatureOverlay && hasRuler && selectedRange && (
+        <div className="mt-4 border-t border-line pt-3">
+          <TimelineRuler
+            domainStart={domainStart as number}
+            domainEnd={domainEnd as number}
+            start={selectedRange.start}
+            end={selectedRange.end}
+            minRangeMs={stepMs}
+            onChange={(start, end) => setSelectedRange({ start, end })}
+          />
         </div>
       )}
         </div>
