@@ -1,7 +1,8 @@
 const DB_NAME = "nibe-service-app";
-const DB_VERSION = 2;
+const DB_VERSION = 4;
 const STORE_NAME = "analyses";
 const DEVICES_STORE = "devices";
+const TEMPERATURE_STORE = "temperatureSeries";
 
 export interface AnalysisRecord {
   id?: number;
@@ -17,6 +18,16 @@ export interface Device {
   createdAt: string;
 }
 
+// Kept in its own store, separate from `analyses`, so that loading the
+// alarm-chart list (getAnalyses, which reads every record) never has to
+// pull full per-row temperature data along with it.
+export interface TemperatureSeriesRecord {
+  analysisId: number;
+  columns: string[];
+  timestamps: number[];
+  values: (number | null)[][];
+}
+
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
@@ -30,6 +41,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(DEVICES_STORE)) {
         db.createObjectStore(DEVICES_STORE, { keyPath: "id", autoIncrement: true });
+      }
+      if (!db.objectStoreNames.contains(TEMPERATURE_STORE)) {
+        db.createObjectStore(TEMPERATURE_STORE, { keyPath: "analysisId" });
       }
 
       // Devices didn't exist before v2 — give every pre-existing analysis a
@@ -93,7 +107,10 @@ export async function clearDeviceAnalyses(deviceId: number): Promise<void> {
         return;
       }
       const record = cursor.value as AnalysisRecord;
-      if (record.deviceId === deviceId) cursor.delete();
+      if (record.deviceId === deviceId) {
+        cursor.delete();
+        if (record.id !== undefined) void deleteTemperatureSeries(record.id);
+      }
       cursor.continue();
     };
     cursorRequest.onerror = () => reject(cursorRequest.error);
@@ -106,6 +123,38 @@ export async function deleteDevice(deviceId: number): Promise<void> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(DEVICES_STORE, "readwrite");
     const request = tx.objectStore(DEVICES_STORE).delete(deviceId);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+}
+
+export async function saveTemperatureSeries(record: TemperatureSeriesRecord): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(TEMPERATURE_STORE, "readwrite");
+    const request = tx.objectStore(TEMPERATURE_STORE).put(record);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+}
+
+export async function getTemperatureSeries(
+  analysisId: number,
+): Promise<TemperatureSeriesRecord | undefined> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(TEMPERATURE_STORE, "readonly");
+    const request = tx.objectStore(TEMPERATURE_STORE).get(analysisId);
+    request.onsuccess = () => resolve(request.result as TemperatureSeriesRecord | undefined);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function deleteTemperatureSeries(analysisId: number): Promise<void> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(TEMPERATURE_STORE, "readwrite");
+    const request = tx.objectStore(TEMPERATURE_STORE).delete(analysisId);
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error);
   });
@@ -163,19 +212,26 @@ export async function updateAnalysisComment(id: number, comment: string): Promis
 
 export async function deleteAnalysis(id: number): Promise<void> {
   const db = await openDb();
-  return new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
     const request = tx.objectStore(STORE_NAME).delete(id);
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error);
   });
+  await deleteTemperatureSeries(id);
 }
 
 export async function clearAllAnalyses(): Promise<void> {
   const db = await openDb();
-  return new Promise((resolve, reject) => {
+  await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, "readwrite");
     const request = tx.objectStore(STORE_NAME).clear();
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+  });
+  const tx = db.transaction(TEMPERATURE_STORE, "readwrite");
+  await new Promise<void>((resolve, reject) => {
+    const request = tx.objectStore(TEMPERATURE_STORE).clear();
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error);
   });

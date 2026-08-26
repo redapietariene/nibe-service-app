@@ -1,8 +1,8 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { getAnalyses, saveAnalysis } from "@/lib/db";
-import { parseNibeLog, type NibeLogAnalysis } from "@/lib/nibeLogParser";
+import { getAnalyses, saveAnalysis, saveTemperatureSeries } from "@/lib/db";
+import { parseNibeLogFull, type NibeLogAnalysis, type TemperatureSeries } from "@/lib/nibeLogParser";
 
 interface FileUploaderProps {
   deviceId: number;
@@ -79,12 +79,14 @@ export default function FileUploader({ deviceId, onAnalyzed }: FileUploaderProps
     setError(null);
     setExcludedNotice(null);
 
-    const parsed: { file: File; result: NibeLogAnalysis }[] = [];
+    const parsed: { file: File; result: NibeLogAnalysis; temperatureSeries: TemperatureSeries }[] =
+      [];
     const failed: string[] = [];
     for (const file of files) {
       try {
         const text = await file.text();
-        parsed.push({ file, result: parseNibeLog(text) });
+        const { analysis, temperatureSeries } = parseNibeLogFull(text);
+        parsed.push({ file, result: analysis, temperatureSeries });
       } catch (err) {
         console.error(`Failed to analyze ${file.name}:`, err);
         failed.push(file.name);
@@ -98,17 +100,18 @@ export default function FileUploader({ deviceId, onAnalyzed }: FileUploaderProps
     );
 
     const excluded: string[] = [];
-    for (const { file, result } of parsed) {
+    for (const { file, result, temperatureSeries } of parsed) {
       if (targetSerial && result.serialNumber && result.serialNumber !== targetSerial) {
         excluded.push(file.name);
         continue;
       }
-      await saveAnalysis({
+      const analysisId = await saveAnalysis({
         deviceId,
         fileName: file.name,
         uploadedAt: new Date().toISOString(),
         result,
       });
+      await saveTemperatureSeries({ analysisId, ...temperatureSeries });
     }
 
     setFiles([]);
