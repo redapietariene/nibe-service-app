@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 interface TimelineRulerProps {
   domainStart: number;
@@ -30,15 +30,27 @@ const READOUT_FORMAT: Intl.DateTimeFormatOptions = {
   minute: "2-digit",
   hour12: false,
 };
-const TICK_FORMAT: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
+const TICK_FORMAT_DATE: Intl.DateTimeFormatOptions = { month: "short", day: "numeric" };
+const TICK_FORMAT_TIME: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit", hour12: false };
+// Once the ruler is zoomed to under a day, date-only tick labels ("Aug 4"
+// repeated six times) stop being useful — switch to time-of-day instead.
+const TICK_FORMAT_THRESHOLD_MS = 24 * 60 * 60 * 1000;
+
+// Extra span added on each side when zooming the ruler's view to the
+// current selection, so the selection's edges aren't flush against the
+// track edges (nothing left to grab there) and a little surrounding
+// context stays visible.
+const ZOOM_MARGIN_FRACTION = 0.2;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
 function formatDuration(ms: number): string {
+  const minutes = ms / (1000 * 60);
+  if (minutes < 90) return `${Math.max(1, Math.round(minutes))} min`;
   const hours = ms / (1000 * 60 * 60);
-  if (hours < 36) return `${Math.max(1, Math.round(hours))} h`;
+  if (hours < 36) return `${Math.round(hours)} h`;
   return `${Math.round(hours / 24)} d`;
 }
 
@@ -57,6 +69,24 @@ export default function TimelineRuler({
 
   const domainSpan = Math.max(1, domainEnd - domainStart);
   const effectiveMinRange = Math.min(minRangeMs, domainSpan);
+
+  // The ruler's own zoom window — the span of the domain the track
+  // currently renders across its full width. Independent of the selected
+  // range: this is what lets a selection be narrowed down to minutes even
+  // when the analyzed period spans weeks (see zoomToSelection below).
+  // Resets to the full domain whenever the underlying records change.
+  const domainKey = `${domainStart}:${domainEnd}`;
+  const [viewDomainKey, setViewDomainKey] = useState(domainKey);
+  const [view, setView] = useState({ start: domainStart, end: domainEnd });
+  if (domainKey !== viewDomainKey) {
+    setViewDomainKey(domainKey);
+    setView({ start: domainStart, end: domainEnd });
+  }
+
+  const viewStart = clamp(view.start, domainStart, domainEnd);
+  const viewEnd = clamp(view.end, domainStart, domainEnd);
+  const viewSpan = Math.max(1, viewEnd - viewStart);
+  const isZoomedOut = viewStart <= domainStart && viewEnd >= domainEnd;
 
   useEffect(
     () => () => {
@@ -97,7 +127,10 @@ export default function TimelineRuler({
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId || drag.trackWidth <= 0) return;
-    const deltaTime = ((e.clientX - drag.startX) / drag.trackWidth) * domainSpan;
+    // Scaled by the current zoom window (viewSpan), not the full domain —
+    // once zoomed in, the same pixel delta maps to a much smaller time
+    // delta, which is what makes fine dragging possible.
+    const deltaTime = ((e.clientX - drag.startX) / drag.trackWidth) * viewSpan;
 
     if (drag.mode === "move") {
       const rangeLen = drag.originEnd - drag.originStart;
@@ -143,21 +176,40 @@ export default function TimelineRuler({
     }
   };
 
-  const startPct = ((start - domainStart) / domainSpan) * 100;
-  const endPct = ((end - domainStart) / domainSpan) * 100;
+  const rawStartPct = ((start - viewStart) / viewSpan) * 100;
+  const rawEndPct = ((end - viewStart) / viewSpan) * 100;
+  const startPct = clamp(rawStartPct, 0, 100);
+  const endPct = clamp(rawEndPct, 0, 100);
   const isFullRange = start <= domainStart && end >= domainEnd;
 
+  const showFullRange = () => {
+    onChange(domainStart, domainEnd);
+    setView({ start: domainStart, end: domainEnd });
+  };
+
+  const zoomToSelection = () => {
+    const selSpan = Math.max(effectiveMinRange, end - start);
+    const margin = selSpan * ZOOM_MARGIN_FRACTION;
+    setView({
+      start: clamp(start - margin, domainStart, domainEnd),
+      end: clamp(end + margin, domainStart, domainEnd),
+    });
+  };
+
+  const zoomOut = () => setView({ start: domainStart, end: domainEnd });
+
   const ticks = useMemo(() => {
+    const format = viewSpan < TICK_FORMAT_THRESHOLD_MS ? TICK_FORMAT_TIME : TICK_FORMAT_DATE;
     const list: { pct: number; label: string }[] = [];
     for (let i = 0; i <= TICK_COUNT; i++) {
-      const t = domainStart + (domainSpan * i) / TICK_COUNT;
+      const t = viewStart + (viewSpan * i) / TICK_COUNT;
       list.push({
         pct: (i / TICK_COUNT) * 100,
-        label: new Date(t).toLocaleDateString(undefined, TICK_FORMAT),
+        label: new Date(t).toLocaleString(undefined, format),
       });
     }
     return list;
-  }, [domainStart, domainSpan]);
+  }, [viewStart, viewSpan]);
 
   return (
     <div className="mt-4">
@@ -167,19 +219,37 @@ export default function TimelineRuler({
           <span className="mx-1.5 text-muted">&rarr;</span>
           {new Date(end).toLocaleString(undefined, READOUT_FORMAT)}
         </span>
-        <button
-          type="button"
-          onClick={() => onChange(domainStart, domainEnd)}
-          disabled={isFullRange}
-          className="text-cold underline underline-offset-4 hover:text-hot disabled:cursor-not-allowed disabled:text-muted disabled:no-underline"
-        >
-          Show full range
-        </button>
+        <span className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={zoomToSelection}
+            disabled={isFullRange}
+            className="text-cold underline underline-offset-4 hover:text-hot disabled:cursor-not-allowed disabled:text-muted disabled:no-underline"
+          >
+            Zoom to selection
+          </button>
+          <button
+            type="button"
+            onClick={zoomOut}
+            disabled={isZoomedOut}
+            className="text-cold underline underline-offset-4 hover:text-hot disabled:cursor-not-allowed disabled:text-muted disabled:no-underline"
+          >
+            Zoom out
+          </button>
+          <button
+            type="button"
+            onClick={showFullRange}
+            disabled={isFullRange}
+            className="text-cold underline underline-offset-4 hover:text-hot disabled:cursor-not-allowed disabled:text-muted disabled:no-underline"
+          >
+            Show full range
+          </button>
+        </span>
       </div>
 
       <div
         ref={trackRef}
-        className="relative mt-2 h-7 touch-none select-none rounded-sm border border-line bg-line/40"
+        className="relative mt-2 h-7 touch-none select-none overflow-hidden rounded-sm border border-line bg-line/40"
       >
         {ticks.map((tick, i) => (
           <div

@@ -1,7 +1,31 @@
 import type { AnalysisRecord } from "@/lib/db";
 import type { NibeLogAnalysis } from "@/lib/nibeLogParser";
 
-export type AlarmChartGranularity = "day" | "hour";
+export type AlarmChartGranularity = "day" | "hour" | "minute";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const MINUTE_BUCKET_MINUTES = 15;
+const MINUTE_BUCKET_MS = MINUTE_BUCKET_MINUTES * 60 * 1000;
+
+// Bucket width in ms for a granularity — the single source of truth other
+// modules (the temperature panel, the timeline ruler) key off, so the
+// alarm bars, temperature lines, and ruler selection always agree on what
+// "one step" means.
+export function bucketStepMs(granularity: AlarmChartGranularity): number {
+  if (granularity === "day") return DAY_MS;
+  if (granularity === "hour") return HOUR_MS;
+  return MINUTE_BUCKET_MS;
+}
+
+// Picks the chart's display resolution from the currently selected time
+// span, so the alarm/temperature panels get finer as the timeline ruler is
+// narrowed instead of requiring a manual day/hour toggle.
+export function deriveGranularity(spanMs: number): AlarmChartGranularity {
+  if (spanMs > 4 * DAY_MS) return "day";
+  if (spanMs >= 6 * HOUR_MS) return "hour";
+  return "minute";
+}
 
 export interface AlarmCodeSummary {
   code: string;
@@ -74,6 +98,13 @@ function hourBucketOf(date: Date): string {
   return `${dayBucketOf(date)} ${h}:00`;
 }
 
+function minuteBucketOf(date: Date): string {
+  const flooredMinutes = Math.floor(date.getMinutes() / MINUTE_BUCKET_MINUTES) * MINUTE_BUCKET_MINUTES;
+  const h = String(date.getHours()).padStart(2, "0");
+  const m = String(flooredMinutes).padStart(2, "0");
+  return `${dayBucketOf(date)} ${h}:${m}`;
+}
+
 const DAY_LABEL_FORMATTER = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
@@ -109,7 +140,7 @@ export function buildBucketSequence(
       buckets.push({ bucket: dayBucketOf(cursor), label: DAY_LABEL_FORMATTER.format(cursor) });
       cursor.setDate(cursor.getDate() + 1);
     }
-  } else {
+  } else if (granularity === "hour") {
     const cursor = new Date(
       rangeStart.getFullYear(),
       rangeStart.getMonth(),
@@ -125,6 +156,27 @@ export function buildBucketSequence(
     while (cursor <= end) {
       buckets.push({ bucket: hourBucketOf(cursor), label: HOUR_LABEL_FORMATTER.format(cursor) });
       cursor.setHours(cursor.getHours() + 1);
+    }
+  } else {
+    const cursor = new Date(
+      rangeStart.getFullYear(),
+      rangeStart.getMonth(),
+      rangeStart.getDate(),
+      rangeStart.getHours(),
+      Math.floor(rangeStart.getMinutes() / MINUTE_BUCKET_MINUTES) * MINUTE_BUCKET_MINUTES
+    );
+    const end = new Date(
+      rangeEnd.getFullYear(),
+      rangeEnd.getMonth(),
+      rangeEnd.getDate(),
+      rangeEnd.getHours(),
+      Math.floor(rangeEnd.getMinutes() / MINUTE_BUCKET_MINUTES) * MINUTE_BUCKET_MINUTES
+    );
+    while (cursor <= end) {
+      // Hour formatter already includes minutes, so it doubles as the
+      // minute-bucket label.
+      buckets.push({ bucket: minuteBucketOf(cursor), label: HOUR_LABEL_FORMATTER.format(cursor) });
+      cursor.setMinutes(cursor.getMinutes() + MINUTE_BUCKET_MINUTES);
     }
   }
 
@@ -146,7 +198,12 @@ export function combineAlarmBuckets(
     for (const alarm of analysis.alarms ?? []) {
       if (!enabledCodes.has(alarm.code)) continue;
       for (const timestamp of alarm.startTimes) {
-        const bucket = granularity === "day" ? timestamp.slice(0, 10) : `${timestamp.slice(0, 13)}:00`;
+        const bucket =
+          granularity === "day"
+            ? timestamp.slice(0, 10)
+            : granularity === "hour"
+            ? `${timestamp.slice(0, 13)}:00`
+            : minuteBucketOf(new Date(timestamp.replace(" ", "T")));
         const bucketCodes = totals.get(bucket) ?? new Map<string, number>();
         bucketCodes.set(alarm.code, (bucketCodes.get(alarm.code) ?? 0) + 1);
         totals.set(bucket, bucketCodes);

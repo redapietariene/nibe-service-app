@@ -1,5 +1,11 @@
 import type { TemperatureSeriesRecord } from "@/lib/db";
-import { buildBucketSequence, bucketStartMs, type AlarmChartGranularity, type ChartBucket } from "@/lib/alarmChartData";
+import {
+  buildBucketSequence,
+  bucketStartMs,
+  bucketStepMs,
+  type AlarmChartGranularity,
+  type ChartBucket,
+} from "@/lib/alarmChartData";
 
 export interface TemperatureColumn {
   // Raw log header, e.g. "Framledning (BT2) [°C]" — used as the stable key
@@ -68,7 +74,7 @@ export function combineTemperatureBuckets(
 ): TemperatureChartPoint[] {
   const buckets: ChartBucket[] = buildBucketSequence(range, granularity);
   if (buckets.length === 0) return [];
-  const stepMs = granularity === "day" ? 24 * 60 * 60 * 1000 : 60 * 60 * 1000;
+  const stepMs = bucketStepMs(granularity);
   const bucketStarts = buckets.map((b) => bucketStartMs(b.bucket));
 
   const allKeys = new Set<string>();

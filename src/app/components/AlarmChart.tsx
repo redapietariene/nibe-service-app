@@ -4,10 +4,11 @@ import { useMemo, useState, type MouseEvent } from "react";
 import type { AnalysisRecord } from "@/lib/db";
 import {
   bucketStartMs,
+  bucketStepMs,
   combineAlarmBuckets,
+  deriveGranularity,
   getAlarmCodeSummary,
   getRecordsTimeRange,
-  type AlarmChartGranularity,
 } from "@/lib/alarmChartData";
 import { useAlarmCodeFilter } from "@/lib/useAlarmCodeFilter";
 import { useTemperatureSeries } from "@/lib/useTemperatureSeries";
@@ -47,8 +48,11 @@ const PRIO_MAX_COLUMNS = 800;
 const LABEL_ROW_PX = 24;
 const MAX_X_LABELS = 10;
 const TOOLTIP_GAP_PX = 10;
-const DAY_MS = 24 * 60 * 60 * 1000;
-const HOUR_MS = 60 * 60 * 1000;
+// The ruler's own minimum selectable span. Deliberately independent of
+// chart granularity — granularity is derived from the selection (see
+// deriveGranularity), not the other way around, so this just needs to be
+// small enough to reach the finest bucket size.
+const MIN_SELECT_RANGE_MS = 5 * 60 * 1000;
 const BAR_GAP_PX = 2;
 // Fixed-pixel flex gaps don't shrink: past this many bars, their combined
 // width can exceed the chart's own width and push everything off-screen.
@@ -131,7 +135,6 @@ export default function AlarmChart({
   showExpandLink = true,
   enableTemperatureOverlay = false,
 }: AlarmChartProps) {
-  const [granularity, setGranularity] = useState<AlarmChartGranularity>("day");
   const [showTable, setShowTable] = useState(false);
   const [hoverTooltip, setHoverTooltip] = useState<HoverTooltip | null>(null);
 
@@ -147,11 +150,6 @@ export default function AlarmChart({
   const alarmCodes = useMemo(() => alarmCodeSummaries.map((s) => s.code), [alarmCodeSummaries]);
   const { enabledCodes, isEnabled, toggle, showAll, hideAll } = useAlarmCodeFilter(alarmCodes);
 
-  const data = useMemo(
-    () => combineAlarmBuckets(records, granularity, enabledCodes),
-    [records, granularity, enabledCodes]
-  );
-
   const recordsRange = useMemo(() => getRecordsTimeRange(records), [records]);
   const domainStart = recordsRange?.start.getTime() ?? null;
   const domainEnd = recordsRange?.end.getTime() ?? null;
@@ -166,7 +164,21 @@ export default function AlarmChart({
     setSelectedRange(domainStart != null && domainEnd != null ? { start: domainStart, end: domainEnd } : null);
   }
 
-  const stepMs = granularity === "day" ? DAY_MS : HOUR_MS;
+  // Chart resolution follows how narrow the ruler's current selection is —
+  // no manual day/hour toggle needed. Falls back to the full analyzed span
+  // before a selection exists.
+  const visibleSpanMs = selectedRange
+    ? selectedRange.end - selectedRange.start
+    : domainStart != null && domainEnd != null
+    ? domainEnd - domainStart
+    : 0;
+  const granularity = deriveGranularity(visibleSpanMs);
+  const stepMs = bucketStepMs(granularity);
+
+  const data = useMemo(
+    () => combineAlarmBuckets(records, granularity, enabledCodes),
+    [records, granularity, enabledCodes]
+  );
 
   const visibleData = useMemo(() => {
     if (!selectedRange) return data;
@@ -425,28 +437,12 @@ export default function AlarmChart({
           Alarms over time
         </h2>
         <div className="flex items-center gap-3 font-mono text-xs">
-          <div className="flex overflow-hidden rounded border border-line">
-            <button
-              type="button"
-              onClick={() => setGranularity("day")}
-              aria-pressed={granularity === "day"}
-              className={`px-2 py-1 uppercase tracking-wide ${
-                granularity === "day" ? "bg-panel text-panel-foreground" : "text-muted"
-              }`}
-            >
-              By day
-            </button>
-            <button
-              type="button"
-              onClick={() => setGranularity("hour")}
-              aria-pressed={granularity === "hour"}
-              className={`border-l border-line px-2 py-1 uppercase tracking-wide ${
-                granularity === "hour" ? "bg-panel text-panel-foreground" : "text-muted"
-              }`}
-            >
-              By hour
-            </button>
-          </div>
+          <span
+            title="Resolution follows the timeline ruler's selected range below"
+            className="rounded border border-line px-2 py-1 uppercase tracking-wide text-muted"
+          >
+            By {granularity}
+          </span>
           <button
             type="button"
             onClick={() => setShowTable((v) => !v)}
@@ -635,7 +631,7 @@ export default function AlarmChart({
                     domainEnd={domainEnd as number}
                     start={selectedRange.start}
                     end={selectedRange.end}
-                    minRangeMs={stepMs}
+                    minRangeMs={MIN_SELECT_RANGE_MS}
                     onChange={(start, end) => setSelectedRange({ start, end })}
                   />
                 )}
@@ -828,7 +824,7 @@ export default function AlarmChart({
             domainEnd={domainEnd as number}
             start={selectedRange.start}
             end={selectedRange.end}
-            minRangeMs={stepMs}
+            minRangeMs={MIN_SELECT_RANGE_MS}
             onChange={(start, end) => setSelectedRange({ start, end })}
           />
         </div>
